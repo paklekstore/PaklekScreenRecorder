@@ -1,0 +1,44 @@
+name: Build Portable Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Download FFmpeg
+        shell: pwsh
+        run: |
+          $url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+          Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP\ffmpeg.zip"
+          Expand-Archive "$env:RUNNER_TEMP\ffmpeg.zip" "$env:RUNNER_TEMP\ffmpeg" -Force
+          $ffmpeg = Get-ChildItem "$env:RUNNER_TEMP\ffmpeg" -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          New-Item -ItemType Directory -Force -Path "PaklekScreenRecorder\publish" | Out-Null
+          Copy-Item $ffmpeg.FullName "PaklekScreenRecorder\publish\ffmpeg.exe"
+
+      - name: Publish application
+        run: dotnet publish PaklekScreenRecorder/PaklekScreenRecorder.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o PaklekScreenRecorder/publish
+
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          Copy-Item README_ID.txt PaklekScreenRecorder/publish/README_ID.txt
+          Compress-Archive -Path "PaklekScreenRecorder/publish/*" -DestinationPath "PaklekScreenRecorder-Portable-Windows-x64.zip" -Force
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PaklekScreenRecorder-Portable-Windows-x64
+          path: PaklekScreenRecorder-Portable-Windows-x64.zip
