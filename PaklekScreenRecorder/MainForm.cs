@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -9,127 +10,242 @@ public sealed class MainForm : Form
 {
     [DllImport("ntdll.dll")] private static extern int NtSuspendProcess(IntPtr processHandle);
     [DllImport("ntdll.dll")] private static extern int NtResumeProcess(IntPtr processHandle);
+    [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+    [DllImport("user32.dll", CharSet = CharSet.Auto)] private static extern bool DestroyIcon(IntPtr handle);
 
+    private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+
+    // Color Palette (Dark Studio Theme)
+    private static readonly Color Bg = Color.FromArgb(11, 15, 23);
+    private static readonly Color SidebarBg = Color.FromArgb(16, 22, 33);
+    private static readonly Color CardBg = Color.FromArgb(22, 30, 44);
+    private static readonly Color CardAlt = Color.FromArgb(29, 39, 57);
+    private static readonly Color Line = Color.FromArgb(39, 51, 72);
+    private static readonly Color MainText = Color.FromArgb(238, 243, 250);
+    private static readonly Color Muted = Color.FromArgb(142, 158, 181);
+    private static readonly Color Blue = Color.FromArgb(59, 130, 246);
+    private static readonly Color BlueHover = Color.FromArgb(79, 146, 255);
+    private static readonly Color Red = Color.FromArgb(239, 68, 68);
+    private static readonly Color RedHover = Color.FromArgb(248, 92, 92);
+    private static readonly Color Green = Color.FromArgb(16, 185, 129);
+    private static readonly Color Amber = Color.FromArgb(245, 158, 11);
+
+    // Core UI Shell
     private readonly Panel content = new();
     private readonly Label pageTitle = new();
     private readonly Label pageSubtitle = new();
-    private readonly Label statusBadge = new();
+    private readonly StatusPill statusBadge = new();
     private readonly Label fileLabel = new();
-    private readonly Button recordButton = new();
-    private readonly Button pauseButton = new();
-    private readonly Button stopButton = new();
+    private readonly Label timerLabel = new();
 
-    private readonly ComboBox monitorBox = new();
-    private readonly ComboBox fpsBox = new();
+    private readonly StudioButton recordButton = new();
+    private readonly StudioButton pauseButton = new();
+    private readonly StudioButton stopButton = new();
+
+    private readonly SidebarNavButton navHome = new();
+    private readonly SidebarNavButton navScreen = new();
+    private readonly SidebarNavButton navMouse = new();
+    private readonly SidebarNavButton navOutput = new();
+
+    // Persistent Settings Controls
+    private readonly DarkComboBox monitorBox = new();
+    private readonly DarkComboBox fpsBox = new();
     private readonly TextBox folderBox = new();
-    private readonly CheckBox highlightCheck = new();
-    private readonly TrackBar opacityTrack = new();
-    private readonly TrackBar sizeTrack = new();
+    private readonly ModernSwitch highlightSwitch = new();
+    private readonly ModernSlider opacitySlider = new();
+    private readonly ModernSlider sizeSlider = new();
     private readonly Label opacityValue = new();
     private readonly Label sizeValue = new();
-    private readonly Button colorButton = new();
+    private readonly StudioButton colorButton = new();
+    private readonly Label monitorInfoLabel = new();
 
-    private readonly Button navHome = new();
-    private readonly Button navScreen = new();
-    private readonly Button navMouse = new();
-    private readonly Button navOutput = new();
-
+    // Recording & Overlay State
+    private readonly System.Windows.Forms.Timer recordingTimer = new() { Interval = 250 };
+    private readonly Stopwatch recordingStopwatch = new();
     private Process? recorder;
     private CursorOverlay? cursorOverlay;
+    private CursorPreviewPanel? activeCursorPreview;
     private bool paused;
     private string outputFile = "";
     private Color highlightColor = Color.FromArgb(255, 205, 55);
     private string currentPage = "home";
-
-    private static readonly Color Bg = Color.FromArgb(13, 17, 25);
-    private static readonly Color Sidebar = Color.FromArgb(17, 23, 33);
-    private static readonly Color Card = Color.FromArgb(24, 32, 45);
-    private static readonly Color CardAlt = Color.FromArgb(30, 40, 55);
-    private static readonly Color Line = Color.FromArgb(43, 54, 71);
-    private static readonly Color MainText = Color.FromArgb(239, 244, 250);
-    private static readonly Color Muted = Color.FromArgb(145, 159, 179);
-    private static readonly Color Blue = Color.FromArgb(72, 133, 255);
-    private static readonly Color Red = Color.FromArgb(226, 69, 83);
-    private static readonly Color Green = Color.FromArgb(54, 194, 137);
+    private IntPtr runtimeIconHandle = IntPtr.Zero;
 
     public MainForm()
     {
         Text = "Paklek Screen Recorder";
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(1000, 720);
+        MinimumSize = new Size(1040, 720);
         Size = new Size(1240, 820);
         BackColor = Bg;
         ForeColor = MainText;
         Font = new Font("Segoe UI", 9.5F);
         DoubleBuffered = true;
 
+        ApplyWindowIcon();
+        InitializePersistentControls();
         BuildShell();
         RefreshMonitorList();
         ShowPage("home");
 
+        recordingTimer.Tick += (_, _) => UpdateTimerDisplay();
+
         FormClosing += (_, _) =>
         {
+            recordingTimer.Stop();
+            recordingTimer.Dispose();
             StopCursorOverlay();
             if (recorder is { HasExited: false }) StopRecording();
+            if (runtimeIconHandle != IntPtr.Zero) DestroyIcon(runtimeIconHandle);
         };
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try
+        {
+            int dark = 1;
+            DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+        }
+        catch { /* Ignore on older Windows versions */ }
+    }
+
+    private void ApplyWindowIcon()
+    {
+        try
+        {
+            using var bmp = AppIcons.RenderAppLogoBitmap(64);
+            runtimeIconHandle = bmp.GetHicon();
+            Icon = Icon.FromHandle(runtimeIconHandle);
+        }
+        catch { /* Fallback to default icon if unavailable */ }
+    }
+
+    private void InitializePersistentControls()
+    {
+        // Monitor dropdown
+        monitorBox.Font = new Font("Segoe UI", 9.5F);
+        monitorBox.SelectedIndexChanged += (_, _) => UpdateMonitorInfoLabel();
+
+        // FPS dropdown
+        fpsBox.Font = new Font("Segoe UI", 9.5F);
+        fpsBox.Items.AddRange(new object[] { "15 FPS", "24 FPS", "30 FPS", "60 FPS" });
+        fpsBox.SelectedItem = "30 FPS";
+
+        // Output folder
+        folderBox.Text = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),
+            "Paklek Recordings"
+        );
+        folderBox.ReadOnly = true;
+        folderBox.BackColor = CardAlt;
+        folderBox.ForeColor = MainText;
+        folderBox.BorderStyle = BorderStyle.None;
+        folderBox.Font = new Font("Segoe UI", 9.5F);
+
+        // Cursor highlight settings
+        highlightSwitch.Checked = true;
+        highlightSwitch.CheckedChanged += (_, _) =>
+        {
+            UpdateHighlightControls();
+            UpdateOverlaySettings();
+        };
+
+        opacitySlider.Minimum = 10;
+        opacitySlider.Maximum = 100;
+        opacitySlider.Value = 65;
+        opacitySlider.ValueChanged += (_, _) =>
+        {
+            opacityValue.Text = $"{opacitySlider.Value}%";
+            UpdateOverlaySettings();
+        };
+
+        sizeSlider.Minimum = 30;
+        sizeSlider.Maximum = 220;
+        sizeSlider.Value = 90;
+        sizeSlider.ValueChanged += (_, _) =>
+        {
+            sizeValue.Text = $"{sizeSlider.Value} px";
+            UpdateOverlaySettings();
+        };
+
+        opacityValue.Text = $"{opacitySlider.Value}%";
+        sizeValue.Text = $"{sizeSlider.Value} px";
+
+        colorButton.Click += (_, _) => ChooseHighlightColor();
     }
 
     private void BuildShell()
     {
-        var sidebar = new Panel { Dock = DockStyle.Left, Width = 226, BackColor = Sidebar, Padding = new Padding(16, 18, 16, 14) };
-        var brandMark = new Panel { Location = new Point(16, 20), Size = new Size(38, 38), BackColor = Blue };
+        // Sidebar Navigation
+        var sidebar = new Panel
+        {
+            Dock = DockStyle.Left,
+            Width = 248,
+            BackColor = SidebarBg,
+            Padding = new Padding(16, 20, 16, 16)
+        };
+        sidebar.Paint += (_, e) =>
+        {
+            using var pen = new Pen(Line, 1);
+            e.Graphics.DrawLine(pen, sidebar.Width - 1, 0, sidebar.Width - 1, sidebar.Height);
+        };
+
+        var brandMark = new Panel { Location = new Point(18, 20), Size = new Size(40, 40), BackColor = Color.Transparent };
         brandMark.Paint += (_, e) =>
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var f = new Font("Segoe UI", 16, FontStyle.Bold);
-            TextRenderer.DrawText(e.Graphics, "P", f, new Rectangle(0, 1, 38, 36), Color.White,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            AppIcons.DrawAppLogo(e.Graphics, new Rectangle(0, 0, 40, 40));
         };
         sidebar.Controls.Add(brandMark);
-        AddLabel(sidebar, "PAKLEK", 64, 20, 130, 20, 11, true, MainText);
-        AddLabel(sidebar, "SCREEN RECORDER", 64, 40, 145, 18, 7.5F, true, Muted);
+        AddLabel(sidebar, "PAKLEK", 68, 20, 150, 20, 11.5F, true, MainText);
+        AddLabel(sidebar, "Screen Recorder", 68, 41, 155, 18, 8.5F, false, Muted);
 
-        var divider = new Panel { Location = new Point(16, 78), Size = new Size(194, 1), BackColor = Line };
+        var divider = new Panel { Location = new Point(18, 78), Size = new Size(210, 1), BackColor = Line };
         sidebar.Controls.Add(divider);
-        AddLabel(sidebar, "WORKSPACE", 18, 98, 180, 18, 7.5F, true, Muted);
+        AddLabel(sidebar, "MENU UTAMA", 20, 96, 180, 18, 7.5F, true, Muted);
 
-        ConfigureNav(navHome, "⌂   Dashboard", 126, "home");
-        ConfigureNav(navScreen, "▣   Pengaturan Layar", 174, "screen");
-        ConfigureNav(navMouse, "◉   Pengaturan Mouse", 222, "mouse");
-        ConfigureNav(navOutput, "▤   Penyimpanan", 270, "output");
+        ConfigureNav(navHome, "Dashboard", AppIconKind.Home, 122, "home");
+        ConfigureNav(navScreen, "Pengaturan Layar", AppIconKind.Monitor, 172, "screen");
+        ConfigureNav(navMouse, "Pengaturan Mouse", AppIconKind.Mouse, 222, "mouse");
+        ConfigureNav(navOutput, "Penyimpanan", AppIconKind.Folder, 272, "output");
         sidebar.Controls.AddRange(new Control[] { navHome, navScreen, navMouse, navOutput });
 
-        var sidebarBottom = new Panel { Dock = DockStyle.Bottom, Height = 72, BackColor = Sidebar };
+        var sidebarBottom = new Panel { Dock = DockStyle.Bottom, Height = 68, BackColor = SidebarBg };
         var sideLine = new Panel { Dock = DockStyle.Top, Height = 1, BackColor = Line };
         sidebarBottom.Controls.Add(sideLine);
-        AddLabel(sidebarBottom, "PAKLEK SCREEN RECORDER", 2, 18, 190, 18, 7.5F, true, Muted);
-        AddLabel(sidebarBottom, "Free • No watermark", 2, 38, 190, 18, 8, false, Green);
+        AddLabel(sidebarBottom, "Paklek Recorder", 4, 16, 200, 18, 8.5F, true, MainText);
+        AddLabel(sidebarBottom, "MP4 · H.264 · Tanpa Watermark", 4, 36, 210, 18, 8F, false, Green);
         sidebar.Controls.Add(sidebarBottom);
 
+        // Main Workspace Area
         var main = new Panel { Dock = DockStyle.Fill, BackColor = Bg };
-        var topbar = new Panel { Dock = DockStyle.Top, Height = 86, BackColor = Bg, Padding = new Padding(30, 16, 30, 10) };
+
+        var topbar = new Panel { Dock = DockStyle.Top, Height = 88, BackColor = Bg, Padding = new Padding(32, 16, 32, 10) };
         pageTitle.Font = new Font("Segoe UI", 20, FontStyle.Bold);
         pageTitle.ForeColor = MainText;
-        pageTitle.Location = new Point(30, 13);
+        pageTitle.Location = new Point(32, 16);
         pageTitle.AutoSize = true;
-        pageSubtitle.Font = new Font("Segoe UI", 9);
+
+        pageSubtitle.Font = new Font("Segoe UI", 9.2F);
         pageSubtitle.ForeColor = Muted;
-        pageSubtitle.Location = new Point(32, 48);
+        pageSubtitle.Location = new Point(33, 52);
         pageSubtitle.AutoSize = true;
-        statusBadge.Text = "●  SIAP MEREKAM";
-        statusBadge.Font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
-        statusBadge.ForeColor = Green;
-        statusBadge.BackColor = Card;
-        statusBadge.TextAlign = ContentAlignment.MiddleCenter;
-        statusBadge.Size = new Size(150, 32);
+
+        statusBadge.Text = "SIAP MEREKAM";
+        statusBadge.AccentColor = Green;
+        statusBadge.IsPulsing = false;
+        statusBadge.Size = new Size(164, 34);
         statusBadge.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        statusBadge.Location = new Point(Width - 430, 24);
+        statusBadge.Location = new Point(topbar.Width - statusBadge.Width - 32, 26);
+
         topbar.Controls.AddRange(new Control[] { pageTitle, pageSubtitle, statusBadge });
-        topbar.Resize += (_, _) => statusBadge.Left = topbar.ClientSize.Width - statusBadge.Width - 2;
+        topbar.Resize += (_, _) => statusBadge.Left = topbar.ClientSize.Width - statusBadge.Width - 32;
 
         content.Dock = DockStyle.Fill;
         content.BackColor = Bg;
-        content.Padding = new Padding(30, 8, 30, 18);
+        content.Padding = new Padding(32, 8, 32, 24);
         content.AutoScroll = true;
 
         var bottom = BuildRecordingBar();
@@ -141,65 +257,79 @@ public sealed class MainForm : Form
         Controls.Add(sidebar);
     }
 
-    private void ConfigureNav(Button button, string text, int top, string page)
+    private void ConfigureNav(SidebarNavButton button, string text, AppIconKind icon, int top, string page)
     {
         button.Text = text;
-        button.Location = new Point(10, top);
-        button.Size = new Size(198, 40);
-        button.TextAlign = ContentAlignment.MiddleLeft;
-        button.Padding = new Padding(12, 0, 0, 0);
-        button.FlatStyle = FlatStyle.Flat;
-        button.FlatAppearance.BorderSize = 0;
-        button.BackColor = Sidebar;
-        button.ForeColor = Muted;
-        button.Font = new Font("Segoe UI", 9.2F, FontStyle.Bold);
-        button.Cursor = Cursors.Hand;
+        button.IconKind = icon;
+        button.Location = new Point(14, top);
+        button.Size = new Size(218, 42);
         button.Click += (_, _) => ShowPage(page);
     }
 
     private Panel BuildRecordingBar()
     {
-        var bar = new Panel { Dock = DockStyle.Bottom, Height = 104, BackColor = Sidebar, Padding = new Padding(26, 12, 26, 12) };
-        var line = new Panel { Dock = DockStyle.Top, Height = 1, BackColor = Line };
-        bar.Controls.Add(line);
+        var bar = new Panel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 92,
+            BackColor = SidebarBg,
+            Padding = new Padding(28, 12, 28, 12)
+        };
+        bar.Paint += (_, e) =>
+        {
+            using var pen = new Pen(Line, 1);
+            e.Graphics.DrawLine(pen, 0, 0, bar.Width, 0);
+        };
+
+        // Left: Session file info + live timer
+        timerLabel.Text = "00:00:00";
+        timerLabel.Font = new Font("Consolas", 13F, FontStyle.Bold);
+        timerLabel.ForeColor = MainText;
+        timerLabel.Location = new Point(28, 18);
+        timerLabel.Size = new Size(120, 26);
 
         fileLabel.Text = "Belum ada rekaman pada sesi ini";
         fileLabel.ForeColor = Muted;
         fileLabel.Font = new Font("Segoe UI", 8.5F);
-        fileLabel.Location = new Point(26, 20);
-        fileLabel.Size = new Size(370, 22);
+        fileLabel.Location = new Point(28, 47);
+        fileLabel.Size = new Size(340, 22);
         fileLabel.AutoEllipsis = true;
 
-        recordButton.Text = "●  MULAI REKAM";
-        StyleButton(recordButton, Red, Color.White);
-        recordButton.Size = new Size(190, 44);
-        recordButton.Location = new Point(420, 18);
-        recordButton.Anchor = AnchorStyles.Top;
+        // Center/Right: Action Controls
+        recordButton.Text = "Mulai Rekam";
+        recordButton.IconKind = AppIconKind.Record;
+        recordButton.FillColor = Red;
+        recordButton.HoverColor = RedHover;
+        recordButton.ForeColor = Color.White;
+        recordButton.Size = new Size(168, 44);
         recordButton.Click += (_, _) => StartRecording();
 
-        pauseButton.Text = "Ⅱ  JEDA";
-        StyleButton(pauseButton, CardAlt, MainText);
-        pauseButton.Size = new Size(112, 44);
-        pauseButton.Location = new Point(622, 18);
+        pauseButton.Text = "Jeda";
+        pauseButton.IconKind = AppIconKind.Pause;
+        pauseButton.FillColor = CardAlt;
+        pauseButton.HoverColor = Color.FromArgb(40, 52, 74);
+        pauseButton.ForeColor = MainText;
+        pauseButton.Size = new Size(118, 44);
         pauseButton.Enabled = false;
-        pauseButton.Anchor = AnchorStyles.Top;
         pauseButton.Click += (_, _) => TogglePause();
 
-        stopButton.Text = "■  STOP";
-        StyleButton(stopButton, CardAlt, Muted);
+        stopButton.Text = "Stop";
+        stopButton.IconKind = AppIconKind.Stop;
+        stopButton.FillColor = CardAlt;
+        stopButton.HoverColor = Color.FromArgb(40, 52, 74);
+        stopButton.ForeColor = MainText;
         stopButton.Size = new Size(112, 44);
-        stopButton.Location = new Point(746, 18);
         stopButton.Enabled = false;
-        stopButton.Anchor = AnchorStyles.Top;
         stopButton.Click += (_, _) => StopRecording();
 
-        bar.Controls.AddRange(new Control[] { fileLabel, recordButton, pauseButton, stopButton });
+        bar.Controls.AddRange(new Control[] { timerLabel, fileLabel, recordButton, pauseButton, stopButton });
         bar.Resize += (_, _) =>
         {
-            int center = Math.Max(360, (bar.ClientSize.Width - 414) / 2);
-            recordButton.Left = center;
-            pauseButton.Left = center + 202;
-            stopButton.Left = center + 326;
+            int totalButtons = recordButton.Width + pauseButton.Width + stopButton.Width + 24;
+            int startX = Math.Max(380, (bar.ClientSize.Width - totalButtons) / 2);
+            recordButton.Location = new Point(startX, 24);
+            pauseButton.Location = new Point(startX + recordButton.Width + 12, 24);
+            stopButton.Location = new Point(pauseButton.Right + 12, 24);
         };
         return bar;
     }
@@ -207,238 +337,344 @@ public sealed class MainForm : Form
     private void ShowPage(string page)
     {
         currentPage = page;
+        activeCursorPreview = null;
         content.SuspendLayout();
         content.Controls.Clear();
 
-        foreach (var pair in new[] {
-            (navHome, "home"), (navScreen, "screen"), (navMouse, "mouse"), (navOutput, "output")
+        foreach (var (btn, key) in new[]
+        {
+            (navHome, "home"),
+            (navScreen, "screen"),
+            (navMouse, "mouse"),
+            (navOutput, "output")
         })
         {
-            bool active = pair.Item2 == page;
-            pair.Item1.BackColor = active ? CardAlt : Sidebar;
-            pair.Item1.ForeColor = active ? MainText : Muted;
-            pair.Item1.FlatAppearance.BorderColor = active ? Blue : Sidebar;
-            pair.Item1.FlatAppearance.BorderSize = active ? 1 : 0;
+            btn.Active = key == page;
         }
 
         switch (page)
         {
             case "screen":
                 pageTitle.Text = "Pengaturan Layar";
-                pageSubtitle.Text = "Pilih monitor dan kualitas video yang ingin direkam.";
+                pageSubtitle.Text = "Pilih monitor sumber dan frame rate rekaman video.";
                 BuildScreenPage();
                 break;
             case "mouse":
                 pageTitle.Text = "Pengaturan Mouse";
-                pageSubtitle.Text = "Atur tampilan kursor agar gerakan dan klik mudah terlihat.";
+                pageSubtitle.Text = "Atur sorotan kursor dan efek klik agar tutorial lebih jelas.";
                 BuildMousePage();
                 break;
             case "output":
                 pageTitle.Text = "Penyimpanan";
-                pageSubtitle.Text = "Tentukan lokasi file video hasil rekaman.";
+                pageSubtitle.Text = "Tentukan folder tujuan untuk menyimpan rekaman MP4.";
                 BuildOutputPage();
                 break;
             default:
                 pageTitle.Text = "Dashboard";
-                pageSubtitle.Text = "Selamat datang di Paklek Screen Recorder.";
+                pageSubtitle.Text = "Ringkasan konfigurasi dan kontrol cepat Paklek Screen Recorder.";
                 BuildHomePage();
                 break;
         }
         content.ResumeLayout();
     }
 
-    private Panel MakeCard(string title, string subtitle, int height = 250)
+    private RoundedCard MakeCard(string title, string subtitle, int y, int height)
     {
-        var p = new Panel { BackColor = Card, Height = height, Dock = DockStyle.Top, Padding = new Padding(22), Margin = new Padding(0, 0, 0, 16) };
-        var h = AddLabel(p, title, 22, 18, 600, 24, 11, true, MainText);
-        var s = AddLabel(p, subtitle, 22, 45, 700, 22, 8.7F, false, Muted);
-        return p;
+        int w = Math.Max(640, content.ClientSize.Width - 64);
+        var card = new RoundedCard
+        {
+            Location = new Point(32, y),
+            Size = new Size(w, height),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+            FillColor = CardBg,
+            BorderColor = Line,
+            CornerRadius = 12
+        };
+        AddLabel(card, title, 24, 20, 560, 24, 11F, true, MainText);
+        AddLabel(card, subtitle, 24, 46, 680, 20, 8.8F, false, Muted);
+        return card;
     }
 
     private void BuildHomePage()
     {
-        var welcome = new Panel { Dock = DockStyle.Top, Height = 116, BackColor = Card, Padding = new Padding(22) };
-        AddLabel(welcome, "Siap membuat rekaman?", 22, 18, 500, 32, 17, true, MainText);
-        AddLabel(welcome, "Atur layar, sorotan mouse, dan penyimpanan melalui menu di sebelah kiri.", 22, 57, 760, 24, 9, false, Muted);
+        int w = Math.Max(640, content.ClientSize.Width - 64);
+
+        // Hero Welcome Card
+        var welcome = new RoundedCard
+        {
+            Location = new Point(32, 8),
+            Size = new Size(w, 118),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+            FillColor = CardBg,
+            BorderColor = Line,
+            CornerRadius = 12
+        };
+        AddLabel(welcome, "Siap membuat rekaman layar?", 24, 22, 520, 32, 16F, true, MainText);
+        AddLabel(welcome, "Konfigurasikan layar, sorotan kursor, dan folder simpan sebelum menekan Mulai Rekam.", 24, 60, 680, 22, 9.2F, false, Muted);
+
+        var quickRec = new StudioButton
+        {
+            Text = "Pilih Layar",
+            IconKind = AppIconKind.Monitor,
+            FillColor = CardAlt,
+            HoverColor = Color.FromArgb(40, 52, 74),
+            ForeColor = MainText,
+            Size = new Size(146, 40),
+            Location = new Point(w - 170, 39),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right
+        };
+        quickRec.Click += (_, _) => ShowPage("screen");
+        welcome.Controls.Add(quickRec);
         content.Controls.Add(welcome);
 
-        var stats = new TableLayoutPanel { Dock = DockStyle.Top, Height = 132, ColumnCount = 3, Padding = new Padding(0, 14, 0, 14) };
-        stats.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33F));
-        stats.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33F));
-        stats.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.34F));
-        stats.Controls.Add(StatCard("SCREEN CAPTURE", "Monitor pilihan", "▣"), 0, 0);
-        stats.Controls.Add(StatCard("MOUSE HIGHLIGHT", highlightCheck.Checked ? "Aktif" : "Nonaktif", "◉"), 1, 0);
-        stats.Controls.Add(StatCard("VIDEO FORMAT", "MP4 • H.264", "▤"), 2, 0);
-        content.Controls.Add(stats);
+        // 3 Summary Cards
+        var statsGrid = new TableLayoutPanel
+        {
+            Location = new Point(32, 142),
+            Size = new Size(w, 120),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+            ColumnCount = 3,
+            RowCount = 1,
+            BackColor = Bg,
+            Margin = Padding.Empty
+        };
+        statsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33F));
+        statsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33F));
+        statsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.34F));
 
-        var quick = new Panel { Dock = DockStyle.Top, Height = 150, BackColor = Card };
-        AddLabel(quick, "PENGATURAN CEPAT", 22, 18, 300, 22, 10, true, Blue);
-        AddLabel(quick, "Layar", 22, 54, 100, 20, 9, true, Muted);
-        AddLabel(quick, monitorBox.SelectedItem?.ToString() ?? "Belum dipilih", 22, 77, 550, 24, 10, true, MainText);
-        var screenBtn = MakeActionButton("Atur layar", 600, 62, 125);
-        screenBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        screenBtn.Click += (_, _) => ShowPage("screen");
-        quick.Controls.Add(screenBtn);
-        AddLabel(quick, "Mouse", 22, 108, 100, 18, 8.5F, false, Muted);
-        AddLabel(quick, $"Sorotan {(highlightCheck.Checked ? "aktif" : "nonaktif")} • {opacityTrack.Value}% opacity • {sizeTrack.Value}px", 100, 106, 470, 22, 9, false, MainText);
+        string fpsText = fpsBox.SelectedItem?.ToString() ?? "30 FPS";
+        string mouseText = highlightSwitch.Checked ? $"Aktif · {opacitySlider.Value}%" : "Nonaktif";
+        statsGrid.Controls.Add(BuildStatCard("SUMBER LAYAR", monitorBox.SelectedItem?.ToString() ?? "Semua Layar", AppIconKind.Monitor, Blue, 0), 0, 0);
+        statsGrid.Controls.Add(BuildStatCard("SOROTAN MOUSE", mouseText, AppIconKind.Mouse, Green, 8), 1, 0);
+        statsGrid.Controls.Add(BuildStatCard("FORMAT OUTPUT", $"MP4 · H.264 · {fpsText}", AppIconKind.Video, Amber, 8), 2, 0);
+        content.Controls.Add(statsGrid);
+
+        // Quick Configuration Summary Card
+        var quick = MakeCard("Ringkasan Konfigurasi Aktif", "Akses cepat ke pengaturan utama sebelum sesi rekaman dimulai.", 278, 198);
+
+        AddLabel(quick, "Monitor aktif", 24, 86, 140, 20, 8.8F, true, Muted);
+        var monVal = AddLabel(quick, monitorBox.SelectedItem?.ToString() ?? "Belum dipilih", 24, 108, w - 210, 22, 9.8F, true, MainText);
+        monVal.AutoEllipsis = true;
+        monVal.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+
+        AddLabel(quick, "Folder simpan", 24, 140, 140, 20, 8.8F, true, Muted);
+        var dirVal = AddLabel(quick, folderBox.Text, 24, 162, w - 210, 22, 9.2F, false, Muted);
+        dirVal.AutoEllipsis = true;
+        dirVal.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+
+        var openFolderBtn = new StudioButton
+        {
+            Text = "Buka Folder",
+            IconKind = AppIconKind.OpenFolder,
+            FillColor = CardAlt,
+            HoverColor = Color.FromArgb(40, 52, 74),
+            ForeColor = MainText,
+            Size = new Size(146, 38),
+            Location = new Point(w - 170, 126),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right
+        };
+        openFolderBtn.Click += (_, _) => OpenOutputFolder();
+        quick.Controls.Add(openFolderBtn);
+
         content.Controls.Add(quick);
     }
 
-    private Control StatCard(string heading, string value, string glyph)
+    private Control BuildStatCard(string heading, string value, AppIconKind icon, Color accent, int leftMargin)
     {
-        var p = new Panel { Dock = DockStyle.Fill, BackColor = Card, Margin = new Padding(0, 0, 10, 0) };
-        AddLabel(p, glyph, 18, 17, 35, 32, 20, true, Blue);
-        AddLabel(p, heading, 62, 17, 220, 20, 8, true, Muted);
-        AddLabel(p, value, 18, 63, 250, 28, 12, true, MainText);
-        return p;
+        var card = new RoundedCard
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(leftMargin, 0, leftMargin == 0 ? 8 : 0, 0),
+            FillColor = CardBg,
+            BorderColor = Line,
+            CornerRadius = 12
+        };
+
+        var iconBox = new Panel { Location = new Point(18, 18), Size = new Size(34, 34), BackColor = Color.Transparent };
+        iconBox.Paint += (_, e) =>
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using var bgBrush = new SolidBrush(Color.FromArgb(26, accent));
+            using var path = RoundedCard.CreateRoundedPath(new Rectangle(0, 0, 33, 33), 8);
+            e.Graphics.FillPath(bgBrush, path);
+            AppIcons.DrawIcon(e.Graphics, icon, new Rectangle(8, 8, 18, 18), accent);
+        };
+        card.Controls.Add(iconBox);
+
+        AddLabel(card, heading, 62, 24, 190, 18, 7.8F, true, Muted);
+        var valLabel = AddLabel(card, value, 18, 68, 250, 26, 11F, true, MainText);
+        valLabel.AutoEllipsis = true;
+        valLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        return card;
     }
 
     private void BuildScreenPage()
     {
-        var card = MakeCard("PILIH MONITOR", "Tentukan layar yang akan masuk ke dalam video.", 300);
-        AddLabel(card, "Monitor / Display", 22, 90, 250, 22, 9, true, MainText);
-        StyleCombo(monitorBox);
-        monitorBox.Location = new Point(22, 119);
-        monitorBox.Size = new Size(Math.Max(350, content.ClientSize.Width - 100), 38);
+        var card = MakeCard("Pilih Monitor & Area Rekam", "Tentukan layar fisik atau seluruh Virtual Desktop untuk direkam.", 8, 248);
+        int innerW = card.Width - 48;
+
+        AddLabel(card, "Sumber Display", 24, 86, 220, 20, 9F, true, MainText);
+        monitorBox.Location = new Point(24, 114);
+        monitorBox.Size = new Size(innerW, 40);
         monitorBox.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         card.Controls.Add(monitorBox);
-        AddLabel(card, "Informasi layar", 22, 174, 200, 20, 8.5F, true, Muted);
-        var info = AddLabel(card, "Resolusi dan posisi monitor terdeteksi otomatis oleh Windows.", 22, 198, 700, 24, 9, false, Green);
-        monitorBox.SelectedIndexChanged += (_, _) =>
-        {
-            if (monitorBox.SelectedItem is MonitorChoice m)
-                info.Text = $"{m.Bounds.Width} × {m.Bounds.Height} px  •  Posisi {m.Bounds.X}, {m.Bounds.Y}";
-        };
-        if (monitorBox.SelectedItem is MonitorChoice selected)
-            info.Text = $"{selected.Bounds.Width} × {selected.Bounds.Height} px  •  Posisi {selected.Bounds.X}, {selected.Bounds.Y}";
 
-        var fps = MakeCard("KUALITAS VIDEO", "Pilih frame rate sesuai kebutuhan rekaman.", 160);
-        AddLabel(fps, "Frame rate", 22, 88, 150, 20, 9, true, MainText);
-        StyleCombo(fpsBox);
-        fpsBox.Items.Clear();
-        fpsBox.Items.AddRange(new object[] { "15 FPS", "24 FPS", "30 FPS", "60 FPS" });
-        fpsBox.SelectedItem ??= "30 FPS";
-        fpsBox.Location = new Point(22, 115);
-        fpsBox.Size = new Size(190, 36);
-        fps.Controls.Add(fpsBox);
-        content.Controls.Add(fps);
+        AddLabel(card, "Detail Resolusi Terdeteksi", 24, 174, 220, 18, 8.5F, true, Muted);
+        monitorInfoLabel.Location = new Point(24, 198);
+        monitorInfoLabel.Size = new Size(innerW, 24);
+        monitorInfoLabel.Font = new Font("Segoe UI", 9.5F, FontStyle.Bold);
+        monitorInfoLabel.ForeColor = Green;
+        monitorInfoLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        UpdateMonitorInfoLabel();
+        card.Controls.Add(monitorInfoLabel);
+
+        var fpsCard = MakeCard("Kualitas & Frame Rate", "Sesuaikan kehalusan gerakan video sesuai kebutuhan.", 274, 180);
+        AddLabel(fpsCard, "Target Frame Rate (FPS)", 24, 86, 240, 20, 9F, true, MainText);
+        fpsBox.Location = new Point(24, 114);
+        fpsBox.Size = new Size(210, 40);
+        fpsCard.Controls.Add(fpsBox);
+
+        AddLabel(fpsCard, "Codec: H.264 (libx264) · Preset: ultrafast · Kontainer: MP4", 254, 123, 460, 22, 8.8F, false, Muted);
+
         content.Controls.Add(card);
+        content.Controls.Add(fpsCard);
     }
 
     private void BuildMousePage()
     {
-        var card = MakeCard("SOROTAN KURSOR", "Tampilkan lingkaran warna di sekitar pointer selama proses rekaman.", 420);
-        highlightCheck.Text = "Aktifkan Mouse Cursor Highlight";
-        highlightCheck.Checked = true;
-        highlightCheck.AutoSize = true;
-        highlightCheck.Location = new Point(22, 91);
-        highlightCheck.ForeColor = MainText;
-        highlightCheck.BackColor = Color.Transparent;
-        highlightCheck.CheckedChanged += (_, _) => UpdateHighlightControls();
-        card.Controls.Add(highlightCheck);
+        var card = MakeCard("Sorotan Kursor & Efek Klik", "Lingkaran visual mengikuti pointer saat merekam agar penonton mudah mengikuti aksi Anda.", 8, 460);
+        int innerW = card.Width - 48;
 
-        AddLabel(card, "Opacity / Transparansi", 22, 145, 300, 22, 9, true, MainText);
-        opacityValue.Text = $"{opacityTrack.Value}%";
-        opacityValue.Location = new Point(690, 145);
-        opacityValue.Size = new Size(70, 22);
+        highlightSwitch.Location = new Point(24, 88);
+        highlightSwitch.Size = new Size(340, 32);
+        highlightSwitch.Text = "Aktifkan Mouse Cursor Highlight";
+        card.Controls.Add(highlightSwitch);
+
+        // Left column: sliders & color
+        int leftW = Math.Max(320, innerW - 260);
+        AddLabel(card, "Opacity / Transparansi", 24, 142, 240, 20, 9F, true, MainText);
+        opacityValue.Location = new Point(24 + leftW - 70, 142);
+        opacityValue.Size = new Size(70, 20);
         opacityValue.TextAlign = ContentAlignment.MiddleRight;
+        opacityValue.Font = new Font("Consolas", 9.5F, FontStyle.Bold);
         opacityValue.ForeColor = Green;
         card.Controls.Add(opacityValue);
-        ConfigureTrack(opacityTrack, 10, 100, 65, 22, 170, card);
-        opacityTrack.ValueChanged += (_, _) => { opacityValue.Text = $"{opacityTrack.Value}%"; UpdateOverlaySettings(); };
 
-        AddLabel(card, "Ukuran lingkaran", 22, 235, 300, 22, 9, true, MainText);
-        sizeValue.Text = $"{sizeTrack.Value}px";
-        sizeValue.Location = new Point(690, 235);
-        sizeValue.Size = new Size(70, 22);
+        opacitySlider.Location = new Point(24, 170);
+        opacitySlider.Size = new Size(leftW, 30);
+        opacitySlider.AccentColor = Blue;
+        card.Controls.Add(opacitySlider);
+
+        AddLabel(card, "Ukuran Lingkaran", 24, 224, 240, 20, 9F, true, MainText);
+        sizeValue.Location = new Point(24 + leftW - 70, 224);
+        sizeValue.Size = new Size(70, 20);
         sizeValue.TextAlign = ContentAlignment.MiddleRight;
+        sizeValue.Font = new Font("Consolas", 9.5F, FontStyle.Bold);
         sizeValue.ForeColor = Green;
         card.Controls.Add(sizeValue);
-        ConfigureTrack(sizeTrack, 30, 220, 90, 22, 260, card);
-        sizeTrack.ValueChanged += (_, _) => { sizeValue.Text = $"{sizeTrack.Value}px"; UpdateOverlaySettings(); };
 
-        AddLabel(card, "Warna sorotan", 22, 325, 180, 22, 9, true, MainText);
-        colorButton.Text = "PILIH WARNA";
-        StyleButton(colorButton, highlightColor, Color.Black);
-        colorButton.Location = new Point(22, 354);
-        colorButton.Size = new Size(150, 38);
-        colorButton.Click += (_, _) => ChooseHighlightColor();
+        sizeSlider.Location = new Point(24, 252);
+        sizeSlider.Size = new Size(leftW, 30);
+        sizeSlider.AccentColor = Blue;
+        card.Controls.Add(sizeSlider);
+
+        AddLabel(card, "Warna Sorotan", 24, 308, 200, 20, 9F, true, MainText);
+        colorButton.Text = "Pilih Warna";
+        colorButton.IconKind = AppIconKind.Palette;
+        colorButton.FillColor = highlightColor;
+        colorButton.HoverColor = highlightColor;
+        colorButton.ForeColor = highlightColor.GetBrightness() > 0.55 ? Color.Black : Color.White;
+        colorButton.Location = new Point(24, 338);
+        colorButton.Size = new Size(160, 40);
         card.Controls.Add(colorButton);
-        AddLabel(card, "Efek klik mouse akan membesarkan lingkaran sesaat saat tombol ditekan.", 190, 361, 550, 22, 8.5F, false, Muted);
+
+        AddLabel(card, "Klik tombol mouse kiri/kanan akan memunculkan animasi ripple sesaat.", 24, 396, leftW, 22, 8.5F, false, Muted);
+
+        // Right column: Interactive Live Preview Box
+        var previewBox = new CursorPreviewPanel
+        {
+            Location = new Point(card.Width - 244, 140),
+            Size = new Size(220, 220),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            RingColor = highlightColor,
+            RingOpacity = opacitySlider.Value / 100f,
+            RingSize = Math.Min(130, sizeSlider.Value),
+            HighlightEnabled = highlightSwitch.Checked
+        };
+        activeCursorPreview = previewBox;
+
+        AddLabel(card, "Pratinjau Langsung", card.Width - 244, 114, 220, 20, 8.8F, true, Muted);
+        card.Controls.Add(previewBox);
+
         UpdateHighlightControls();
         content.Controls.Add(card);
     }
 
     private void BuildOutputPage()
     {
-        var card = MakeCard("FOLDER HASIL REKAMAN", "Semua video akan disimpan dalam format MP4.", 230);
-        AddLabel(card, "Lokasi penyimpanan", 22, 92, 220, 22, 9, true, MainText);
-        folderBox.Text = string.IsNullOrWhiteSpace(folderBox.Text)
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "Paklek Recordings")
-            : folderBox.Text;
-        folderBox.Location = new Point(22, 122);
-        folderBox.Size = new Size(Math.Max(350, content.ClientSize.Width - 250), 38);
+        var card = MakeCard("Lokasi Penyimpanan Video", "Semua hasil rekaman disimpan otomatis dalam format MP4 tanpa watermark.", 8, 240);
+        int innerW = card.Width - 48;
+
+        AddLabel(card, "Folder Tujuan", 24, 86, 220, 20, 9F, true, MainText);
+
+        var inputWrap = new RoundedCard
+        {
+            Location = new Point(24, 114),
+            Size = new Size(innerW, 42),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+            FillColor = CardAlt,
+            BorderColor = Line,
+            CornerRadius = 8
+        };
+        folderBox.Location = new Point(12, 11);
+        folderBox.Size = new Size(innerW - 24, 22);
         folderBox.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        folderBox.ReadOnly = true;
-        folderBox.BackColor = CardAlt;
-        folderBox.ForeColor = MainText;
-        folderBox.BorderStyle = BorderStyle.FixedSingle;
-        card.Controls.Add(folderBox);
-        var browse = MakeActionButton("Pilih folder", 22, 176, 145);
+        inputWrap.Controls.Add(folderBox);
+        card.Controls.Add(inputWrap);
+
+        var browse = new StudioButton
+        {
+            Text = "Pilih Folder",
+            IconKind = AppIconKind.Folder,
+            FillColor = Blue,
+            HoverColor = BlueHover,
+            ForeColor = Color.White,
+            Location = new Point(24, 174),
+            Size = new Size(156, 40)
+        };
         browse.Click += (_, _) => ChooseFolder();
         card.Controls.Add(browse);
-        content.Controls.Add(card);
-    }
 
-    private Button MakeActionButton(string text, int x, int y, int width)
-    {
-        var b = new Button { Text = text, Location = new Point(x, y), Size = new Size(width, 36) };
-        StyleButton(b, CardAlt, MainText);
-        return b;
+        var openExplorer = new StudioButton
+        {
+            Text = "Buka di Explorer",
+            IconKind = AppIconKind.OpenFolder,
+            FillColor = CardAlt,
+            HoverColor = Color.FromArgb(40, 52, 74),
+            ForeColor = MainText,
+            Location = new Point(192, 174),
+            Size = new Size(172, 40)
+        };
+        openExplorer.Click += (_, _) => OpenOutputFolder();
+        card.Controls.Add(openExplorer);
+
+        content.Controls.Add(card);
     }
 
     private Label AddLabel(Control parent, string text, int x, int y, int width, int height,
         float size, bool bold, Color color)
     {
-        var l = new Label {
-            Text = text, Location = new Point(x, y), Size = new Size(width, height),
+        var l = new Label
+        {
+            Text = text,
+            Location = new Point(x, y),
+            Size = new Size(width, height),
             Font = new Font("Segoe UI", size, bold ? FontStyle.Bold : FontStyle.Regular),
-            ForeColor = color, BackColor = Color.Transparent
+            ForeColor = color,
+            BackColor = Color.Transparent
         };
         parent.Controls.Add(l);
         return l;
-    }
-
-    private void StyleCombo(ComboBox box)
-    {
-        box.DropDownStyle = ComboBoxStyle.DropDownList;
-        box.Font = new Font("Segoe UI", 9.5F);
-        box.BackColor = CardAlt;
-        box.ForeColor = MainText;
-        box.FlatStyle = FlatStyle.Flat;
-    }
-
-    private void ConfigureTrack(TrackBar track, int min, int max, int value, int x, int y, Control parent)
-    {
-        track.Minimum = min;
-        track.Maximum = max;
-        track.Value = value;
-        track.TickFrequency = Math.Max(1, (max - min) / 5);
-        track.Location = new Point(x, y);
-        track.Size = new Size(Math.Max(320, content.ClientSize.Width - 120), 48);
-        track.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        track.BackColor = Card;
-        parent.Controls.Add(track);
-    }
-
-    private void StyleButton(Button b, Color back, Color fore)
-    {
-        b.BackColor = back;
-        b.ForeColor = fore;
-        b.FlatStyle = FlatStyle.Flat;
-        b.FlatAppearance.BorderSize = 0;
-        b.Cursor = Cursors.Hand;
-        b.Font = new Font("Segoe UI", 9, FontStyle.Bold);
     }
 
     private void RefreshMonitorList()
@@ -447,25 +683,38 @@ public sealed class MainForm : Form
         monitorBox.Items.Add(new MonitorChoice("Semua layar (Virtual Desktop)", SystemInformation.VirtualScreen));
         foreach (var screen in Screen.AllScreens)
         {
-            string primary = screen.Primary ? " — Layar utama" : "";
+            string primary = screen.Primary ? " — Layar Utama" : "";
             monitorBox.Items.Add(new MonitorChoice(
                 $"{screen.DeviceName}{primary}  |  {screen.Bounds.Width} × {screen.Bounds.Height}",
                 screen.Bounds));
         }
         monitorBox.SelectedIndex = 0;
+        UpdateMonitorInfoLabel();
+    }
+
+    private void UpdateMonitorInfoLabel()
+    {
+        if (monitorBox.SelectedItem is MonitorChoice m)
+            monitorInfoLabel.Text = $"{m.Bounds.Width} × {m.Bounds.Height} px  ·  Offset ({m.Bounds.X}, {m.Bounds.Y})";
     }
 
     private void UpdateHighlightControls()
     {
-        bool on = highlightCheck.Checked;
-        opacityTrack.Enabled = sizeTrack.Enabled = colorButton.Enabled = on;
-        opacityTrack.ForeColor = sizeTrack.ForeColor = on ? MainText : Muted;
+        bool on = highlightSwitch.Checked;
+        opacitySlider.Enabled = sizeSlider.Enabled = colorButton.Enabled = on;
     }
 
     private void UpdateOverlaySettings()
     {
-        if (cursorOverlay != null)
-            cursorOverlay.SetOptions(highlightColor, opacityTrack.Value / 100f, sizeTrack.Value);
+        cursorOverlay?.SetOptions(highlightColor, opacitySlider.Value / 100f, sizeSlider.Value);
+        if (activeCursorPreview != null)
+        {
+            activeCursorPreview.RingColor = highlightColor;
+            activeCursorPreview.RingOpacity = opacitySlider.Value / 100f;
+            activeCursorPreview.RingSize = Math.Min(130, sizeSlider.Value);
+            activeCursorPreview.HighlightEnabled = highlightSwitch.Checked;
+            activeCursorPreview.Invalidate();
+        }
     }
 
     private void ChooseHighlightColor()
@@ -474,7 +723,8 @@ public sealed class MainForm : Form
         if (dialog.ShowDialog(this) == DialogResult.OK)
         {
             highlightColor = dialog.Color;
-            colorButton.BackColor = highlightColor;
+            colorButton.FillColor = highlightColor;
+            colorButton.HoverColor = highlightColor;
             colorButton.ForeColor = highlightColor.GetBrightness() > 0.55 ? Color.Black : Color.White;
             UpdateOverlaySettings();
         }
@@ -483,7 +733,27 @@ public sealed class MainForm : Form
     private void ChooseFolder()
     {
         using var dialog = new FolderBrowserDialog { Description = "Pilih folder hasil rekaman" };
-        if (dialog.ShowDialog(this) == DialogResult.OK) folderBox.Text = dialog.SelectedPath;
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+            folderBox.Text = dialog.SelectedPath;
+    }
+
+    private void OpenOutputFolder()
+    {
+        try
+        {
+            Directory.CreateDirectory(folderBox.Text);
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folderBox.Text}\"") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "Gagal membuka folder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void UpdateTimerDisplay()
+    {
+        TimeSpan t = recordingStopwatch.Elapsed;
+        timerLabel.Text = $"{(int)t.TotalHours:00}:{t.Minutes:00}:{t.Seconds:00}";
     }
 
     private void StartRecording()
@@ -491,7 +761,8 @@ public sealed class MainForm : Form
         string ffmpeg = Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe");
         if (!File.Exists(ffmpeg))
         {
-            MessageBox.Show(this, "ffmpeg.exe tidak ditemukan. Pastikan file ini berada satu folder dengan aplikasi.", "Komponen hilang", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, "ffmpeg.exe tidak ditemukan. Pastikan file ini berada satu folder dengan aplikasi.",
+                "Komponen hilang", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
         }
         if (monitorBox.SelectedItem is not MonitorChoice selected) return;
@@ -504,11 +775,17 @@ public sealed class MainForm : Form
             Rectangle b = selected.Bounds;
             string args = $"-hide_banner -y -f gdigrab -framerate {fps} -offset_x {b.X} -offset_y {b.Y} -video_size {b.Width}x{b.Height} -i desktop -an -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p -movflags +faststart \"{outputFile}\"";
 
-            recorder = new Process {
-                StartInfo = new ProcessStartInfo {
-                    FileName = ffmpeg, Arguments = args, WorkingDirectory = AppContext.BaseDirectory,
-                    UseShellExecute = false, CreateNoWindow = true,
-                    RedirectStandardInput = true, RedirectStandardError = true
+            recorder = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = ffmpeg,
+                    Arguments = args,
+                    WorkingDirectory = AppContext.BaseDirectory,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardInput = true,
+                    RedirectStandardError = true
                 },
                 EnableRaisingEvents = true
             };
@@ -517,17 +794,23 @@ public sealed class MainForm : Form
             recorder.Start();
             recorder.BeginErrorReadLine();
 
-            if (highlightCheck.Checked)
+            if (highlightSwitch.Checked)
             {
-                cursorOverlay = new CursorOverlay(SystemInformation.VirtualScreen, highlightColor, opacityTrack.Value / 100f, sizeTrack.Value);
+                cursorOverlay = new CursorOverlay(SystemInformation.VirtualScreen, highlightColor, opacitySlider.Value / 100f, sizeSlider.Value);
                 cursorOverlay.Show();
             }
 
+            recordingStopwatch.Restart();
+            recordingTimer.Start();
+
             SetSettingsEnabled(false);
+            recordButton.Enabled = false;
             pauseButton.Enabled = stopButton.Enabled = true;
-            statusBadge.Text = "●  SEDANG MEREKAM";
-            statusBadge.ForeColor = Red;
-            fileLabel.Text = $"{selected.Label}  •  {Path.GetFileName(outputFile)}";
+
+            statusBadge.Text = "MEREKAM";
+            statusBadge.AccentColor = Red;
+            statusBadge.IsPulsing = true;
+            fileLabel.Text = $"{selected.Label} · {Path.GetFileName(outputFile)}";
         }
         catch (Exception ex)
         {
@@ -540,7 +823,8 @@ public sealed class MainForm : Form
     private void SetSettingsEnabled(bool enabled)
     {
         monitorBox.Enabled = fpsBox.Enabled = folderBox.Enabled = enabled;
-        highlightCheck.Enabled = opacityTrack.Enabled = sizeTrack.Enabled = colorButton.Enabled = enabled;
+        highlightSwitch.Enabled = enabled;
+        opacitySlider.Enabled = sizeSlider.Enabled = colorButton.Enabled = enabled && highlightSwitch.Checked;
     }
 
     private void TogglePause()
@@ -552,30 +836,51 @@ public sealed class MainForm : Form
             {
                 if (cursorOverlay != null) cursorOverlay.Visible = false;
                 NtSuspendProcess(recorder.Handle);
+                recordingStopwatch.Stop();
                 paused = true;
-                pauseButton.Text = "▶  LANJUT";
-                statusBadge.Text = "Ⅱ  DIJEDA";
-                statusBadge.ForeColor = Color.Gold;
+
+                pauseButton.Text = "Lanjut";
+                pauseButton.IconKind = AppIconKind.Play;
+                statusBadge.Text = "DIJEDA";
+                statusBadge.AccentColor = Amber;
+                statusBadge.IsPulsing = false;
             }
             else
             {
                 NtResumeProcess(recorder.Handle);
+                recordingStopwatch.Start();
                 paused = false;
                 if (cursorOverlay != null) cursorOverlay.Visible = true;
-                pauseButton.Text = "Ⅱ  JEDA";
-                statusBadge.Text = "●  SEDANG MEREKAM";
-                statusBadge.ForeColor = Red;
+
+                pauseButton.Text = "Jeda";
+                pauseButton.IconKind = AppIconKind.Pause;
+                statusBadge.Text = "MEREKAM";
+                statusBadge.AccentColor = Red;
+                statusBadge.IsPulsing = true;
             }
         }
-        catch (Exception ex) { MessageBox.Show(this, "Tidak dapat menjeda proses: " + ex.Message); }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Tidak dapat menjeda proses: " + ex.Message);
+        }
     }
 
     private void StopRecording()
     {
-        if (recorder is null || recorder.HasExited) { StopCursorOverlay(); ResetAfterStop(); return; }
+        if (recorder is null || recorder.HasExited)
+        {
+            StopCursorOverlay();
+            ResetAfterStop();
+            return;
+        }
+
         try
         {
-            if (paused) { NtResumeProcess(recorder.Handle); paused = false; }
+            if (paused)
+            {
+                NtResumeProcess(recorder.Handle);
+                paused = false;
+            }
             recorder.StandardInput.WriteLine("q");
             if (!recorder.WaitForExit(8000))
             {
@@ -584,13 +889,16 @@ public sealed class MainForm : Form
             }
         }
         catch { }
+
         StopCursorOverlay();
         ResetAfterStop();
+
         if (File.Exists(outputFile))
         {
-            statusBadge.Text = "✓  REKAMAN SELESAI";
-            statusBadge.ForeColor = Green;
-            fileLabel.Text = Path.GetFileName(outputFile);
+            statusBadge.Text = "SELESAI";
+            statusBadge.AccentColor = Green;
+            statusBadge.IsPulsing = false;
+            fileLabel.Text = $"Tersimpan: {Path.GetFileName(outputFile)}";
         }
     }
 
@@ -605,15 +913,24 @@ public sealed class MainForm : Form
     {
         if (IsDisposed) return;
         if (InvokeRequired) { BeginInvoke(new Action(ResetAfterStop)); return; }
+
+        recordingTimer.Stop();
+        recordingStopwatch.Reset();
+        UpdateTimerDisplay();
+
         StopCursorOverlay();
         SetSettingsEnabled(true);
+        recordButton.Enabled = true;
         pauseButton.Enabled = stopButton.Enabled = false;
-        pauseButton.Text = "Ⅱ  JEDA";
+        pauseButton.Text = "Jeda";
+        pauseButton.IconKind = AppIconKind.Pause;
         paused = false;
-        if (statusBadge.Text.Contains("MEREKAM") || statusBadge.Text.Contains("DIJEDA"))
+
+        if (statusBadge.Text is "MEREKAM" or "DIJEDA")
         {
-            statusBadge.Text = "●  SIAP MEREKAM";
-            statusBadge.ForeColor = Green;
+            statusBadge.Text = "SIAP MEREKAM";
+            statusBadge.AccentColor = Green;
+            statusBadge.IsPulsing = false;
         }
     }
 
@@ -623,6 +940,530 @@ public sealed class MainForm : Form
         public Rectangle Bounds { get; }
         public MonitorChoice(string label, Rectangle bounds) { Label = label; Bounds = bounds; }
         public override string ToString() => Label;
+    }
+}
+
+internal enum AppIconKind
+{
+    None,
+    Home,
+    Monitor,
+    Mouse,
+    Folder,
+    OpenFolder,
+    Video,
+    Palette,
+    Record,
+    Pause,
+    Play,
+    Stop
+}
+
+internal static class AppIcons
+{
+    public static Bitmap RenderAppLogoBitmap(int size)
+    {
+        var bmp = new Bitmap(size, size);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        DrawAppLogo(g, new Rectangle(2, 2, size - 4, size - 4));
+        return bmp;
+    }
+
+    public static void DrawAppLogo(Graphics g, Rectangle rect)
+    {
+        float r = rect.Width * 0.24f;
+        using var bgPath = RoundedCard.CreateRoundedPath(rect, r);
+        using var bgBrush = new LinearGradientBrush(
+            rect,
+            Color.FromArgb(59, 130, 246),
+            Color.FromArgb(37, 99, 235),
+            45f
+        );
+        g.FillPath(bgBrush, bgPath);
+
+        // Inner viewfinder screen frame
+        float pad = rect.Width * 0.22f;
+        var frameRect = new RectangleF(rect.X + pad, rect.Y + pad * 1.05f, rect.Width - pad * 2, rect.Height - pad * 2.1f);
+        using var framePath = RoundedCard.CreateRoundedPath(frameRect, rect.Width * 0.1f);
+        using var framePen = new Pen(Color.White, Math.Max(1.8f, rect.Width * 0.065f));
+        g.DrawPath(framePen, framePath);
+
+        // Red record dot inside viewfinder
+        float dotSize = rect.Width * 0.24f;
+        var dotRect = new RectangleF(
+            rect.X + (rect.Width - dotSize) / 2f,
+            rect.Y + (rect.Height - dotSize) / 2f,
+            dotSize,
+            dotSize
+        );
+        using var dotBrush = new SolidBrush(Color.FromArgb(254, 95, 95));
+        g.FillEllipse(dotBrush, dotRect);
+    }
+
+    public static void DrawIcon(Graphics g, AppIconKind kind, Rectangle r, Color color)
+    {
+        if (kind == AppIconKind.None) return;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using var pen = new Pen(color, 1.75f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        using var brush = new SolidBrush(color);
+
+        float x = r.X, y = r.Y, w = r.Width, h = r.Height;
+
+        switch (kind)
+        {
+            case AppIconKind.Home:
+                var roof = new[] {
+                    new PointF(x + w * 0.12f, y + h * 0.46f),
+                    new PointF(x + w * 0.50f, y + h * 0.14f),
+                    new PointF(x + w * 0.88f, y + h * 0.46f)
+                };
+                g.DrawLines(pen, roof);
+                g.DrawLine(pen, x + w * 0.22f, y + h * 0.42f, x + w * 0.22f, y + h * 0.86f);
+                g.DrawLine(pen, x + w * 0.78f, y + h * 0.42f, x + w * 0.78f, y + h * 0.86f);
+                g.DrawLine(pen, x + w * 0.22f, y + h * 0.86f, x + w * 0.78f, y + h * 0.86f);
+                break;
+
+            case AppIconKind.Monitor:
+                using (var screenPath = RoundedCard.CreateRoundedPath(new RectangleF(x + w * 0.1f, y + h * 0.16f, w * 0.8f, h * 0.54f), 2.5f))
+                    g.DrawPath(pen, screenPath);
+                g.DrawLine(pen, x + w * 0.5f, y + h * 0.70f, x + w * 0.5f, y + h * 0.86f);
+                g.DrawLine(pen, x + w * 0.30f, y + h * 0.86f, x + w * 0.70f, y + h * 0.86f);
+                break;
+
+            case AppIconKind.Mouse:
+                g.DrawEllipse(pen, x + w * 0.15f, y + h * 0.15f, w * 0.70f, h * 0.70f);
+                g.FillEllipse(brush, x + w * 0.38f, y + h * 0.38f, w * 0.24f, h * 0.24f);
+                break;
+
+            case AppIconKind.Folder:
+            case AppIconKind.OpenFolder:
+                var pts = new[] {
+                    new PointF(x + w * 0.12f, y + h * 0.24f),
+                    new PointF(x + w * 0.40f, y + h * 0.24f),
+                    new PointF(x + w * 0.48f, y + h * 0.34f),
+                    new PointF(x + w * 0.88f, y + h * 0.34f),
+                    new PointF(x + w * 0.88f, y + h * 0.80f),
+                    new PointF(x + w * 0.12f, y + h * 0.80f),
+                    new PointF(x + w * 0.12f, y + h * 0.24f)
+                };
+                g.DrawLines(pen, pts);
+                break;
+
+            case AppIconKind.Video:
+                using (var camPath = RoundedCard.CreateRoundedPath(new RectangleF(x + w * 0.10f, y + h * 0.24f, w * 0.56f, h * 0.52f), 2.5f))
+                    g.DrawPath(pen, camPath);
+                var lens = new[] {
+                    new PointF(x + w * 0.66f, y + h * 0.42f),
+                    new PointF(x + w * 0.90f, y + h * 0.28f),
+                    new PointF(x + w * 0.90f, y + h * 0.72f),
+                    new PointF(x + w * 0.66f, y + h * 0.58f)
+                };
+                g.DrawLines(pen, lens);
+                break;
+
+            case AppIconKind.Palette:
+                g.DrawEllipse(pen, x + w * 0.14f, y + h * 0.14f, w * 0.72f, h * 0.72f);
+                g.FillEllipse(brush, x + w * 0.36f, y + h * 0.34f, w * 0.14f, w * 0.14f);
+                g.FillEllipse(brush, x + w * 0.56f, y + h * 0.46f, w * 0.14f, w * 0.14f);
+                break;
+
+            case AppIconKind.Record:
+                g.DrawEllipse(pen, x + w * 0.14f, y + h * 0.14f, w * 0.72f, h * 0.72f);
+                g.FillEllipse(brush, x + w * 0.31f, y + h * 0.31f, w * 0.38f, h * 0.38f);
+                break;
+
+            case AppIconKind.Pause:
+                g.FillRectangle(brush, x + w * 0.24f, y + h * 0.20f, w * 0.18f, h * 0.60f);
+                g.FillRectangle(brush, x + w * 0.58f, y + h * 0.20f, w * 0.18f, h * 0.60f);
+                break;
+
+            case AppIconKind.Play:
+                var tri = new[] {
+                    new PointF(x + w * 0.26f, y + h * 0.18f),
+                    new PointF(x + w * 0.80f, y + h * 0.50f),
+                    new PointF(x + w * 0.26f, y + h * 0.82f)
+                };
+                g.FillPolygon(brush, tri);
+                break;
+
+            case AppIconKind.Stop:
+                using (var stopPath = RoundedCard.CreateRoundedPath(new RectangleF(x + w * 0.22f, y + h * 0.22f, w * 0.56f, h * 0.56f), 2.5f))
+                    g.FillPath(brush, stopPath);
+                break;
+        }
+    }
+}
+
+internal class RoundedCard : Panel
+{
+    public Color FillColor { get; set; } = Color.FromArgb(22, 30, 44);
+    public Color BorderColor { get; set; } = Color.FromArgb(39, 51, 72);
+    public int CornerRadius { get; set; } = 12;
+
+    public RoundedCard()
+    {
+        DoubleBuffered = true;
+        BackColor = Color.Transparent;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        var rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        using var path = CreateRoundedPath(rect, CornerRadius);
+        using var fill = new SolidBrush(FillColor);
+        using var pen = new Pen(BorderColor, 1f);
+        e.Graphics.FillPath(fill, path);
+        e.Graphics.DrawPath(pen, path);
+    }
+
+    public static GraphicsPath CreateRoundedPath(RectangleF rect, float radius)
+    {
+        float d = Math.Min(radius * 2, Math.Min(rect.Width, rect.Height));
+        var path = new GraphicsPath();
+        path.AddArc(rect.X, rect.Y, d, d, 180, 90);
+        path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
+        path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
+        path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+}
+
+internal sealed class SidebarNavButton : Control
+{
+    private bool active;
+    private bool hovered;
+
+    public AppIconKind IconKind { get; set; } = AppIconKind.Home;
+    public bool Active
+    {
+        get => active;
+        set { active = value; Invalidate(); }
+    }
+
+    public SidebarNavButton()
+    {
+        DoubleBuffered = true;
+        Cursor = Cursors.Hand;
+        Font = new Font("Segoe UI", 9.3F, FontStyle.Bold);
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        e.Graphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+        Color bg = active ? Color.FromArgb(29, 39, 57) : hovered ? Color.FromArgb(23, 31, 46) : Color.FromArgb(16, 22, 33);
+        Color fg = active ? Color.FromArgb(238, 243, 250) : hovered ? Color.FromArgb(210, 220, 235) : Color.FromArgb(142, 158, 181);
+        Color iconColor = active ? Color.FromArgb(59, 130, 246) : fg;
+
+        using var path = RoundedCard.CreateRoundedPath(new RectangleF(0, 0, Width - 1, Height - 1), 8);
+        using var bgBrush = new SolidBrush(bg);
+        e.Graphics.FillPath(bgBrush, path);
+
+        if (active)
+        {
+            using var barBrush = new SolidBrush(Color.FromArgb(59, 130, 246));
+            using var barPath = RoundedCard.CreateRoundedPath(new RectangleF(3, 10, 3.5f, Height - 20), 2);
+            e.Graphics.FillPath(barBrush, barPath);
+        }
+
+        AppIcons.DrawIcon(e.Graphics, IconKind, new Rectangle(16, (Height - 18) / 2, 18, 18), iconColor);
+        TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(44, 0, Width - 50, Height), fg,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+    }
+}
+
+internal sealed class StudioButton : Control
+{
+    private bool hovered;
+    private bool pressed;
+
+    public AppIconKind IconKind { get; set; } = AppIconKind.None;
+    public Color FillColor { get; set; } = Color.FromArgb(59, 130, 246);
+    public Color HoverColor { get; set; } = Color.FromArgb(79, 146, 255);
+
+    public StudioButton()
+    {
+        DoubleBuffered = true;
+        Cursor = Cursors.Hand;
+        Font = new Font("Segoe UI", 9.2F, FontStyle.Bold);
+        ForeColor = Color.White;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hovered = false; pressed = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { pressed = true; Invalidate(); base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { pressed = false; Invalidate(); base.OnMouseUp(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        Color baseBg = !Enabled ? Color.FromArgb(24, 32, 46) : hovered ? HoverColor : FillColor;
+        Color fg = !Enabled ? Color.FromArgb(92, 106, 128) : ForeColor;
+
+        var rect = pressed && Enabled ? new RectangleF(1, 1, Width - 3, Height - 3) : new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        using var path = RoundedCard.CreateRoundedPath(rect, 9);
+        using var fill = new SolidBrush(baseBg);
+        e.Graphics.FillPath(fill, path);
+
+        if (IconKind != AppIconKind.None)
+        {
+            Size textSize = TextRenderer.MeasureText(Text, Font);
+            int totalW = 16 + 8 + textSize.Width;
+            int startX = Math.Max(12, (Width - totalW) / 2);
+            AppIcons.DrawIcon(e.Graphics, IconKind, new Rectangle(startX, (Height - 16) / 2, 16, 16), fg);
+            TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(startX + 24, 0, textSize.Width + 4, Height), fg,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
+        }
+        else
+        {
+            TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, fg,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
+        }
+    }
+}
+
+internal sealed class StatusPill : Control
+{
+    public Color AccentColor { get; set; } = Color.FromArgb(16, 185, 129);
+    public bool IsPulsing { get; set; }
+
+    public StatusPill()
+    {
+        DoubleBuffered = true;
+        Font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var path = RoundedCard.CreateRoundedPath(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 8);
+        using var fill = new SolidBrush(Color.FromArgb(22, 30, 44));
+        using var border = new Pen(Color.FromArgb(44, 58, 82), 1);
+        e.Graphics.FillPath(fill, path);
+        e.Graphics.DrawPath(border, path);
+
+        using var dotBrush = new SolidBrush(AccentColor);
+        e.Graphics.FillEllipse(dotBrush, 14, (Height - 8) / 2f, 8, 8);
+        TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(28, 0, Width - 34, Height), AccentColor,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
+    }
+}
+
+internal sealed class ModernSwitch : Control
+{
+    private bool check;
+    public event EventHandler? CheckedChanged;
+
+    public bool Checked
+    {
+        get => check;
+        set
+        {
+            if (check == value) return;
+            check = value;
+            Invalidate();
+            CheckedChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public ModernSwitch()
+    {
+        DoubleBuffered = true;
+        Cursor = Cursors.Hand;
+        Font = new Font("Segoe UI", 9.5F, FontStyle.Bold);
+        ForeColor = Color.FromArgb(238, 243, 250);
+    }
+
+    protected override void OnClick(EventArgs e)
+    {
+        if (Enabled) Checked = !Checked;
+        base.OnClick(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        Color trackColor = !Enabled ? Color.FromArgb(32, 42, 60) : check ? Color.FromArgb(59, 130, 246) : Color.FromArgb(52, 66, 90);
+        using var trackPath = RoundedCard.CreateRoundedPath(new RectangleF(0, (Height - 24) / 2f, 44, 24), 12);
+        using var trackBrush = new SolidBrush(trackColor);
+        e.Graphics.FillPath(trackBrush, trackPath);
+
+        float thumbX = check ? 23 : 3;
+        using var thumbBrush = new SolidBrush(Color.White);
+        e.Graphics.FillEllipse(thumbBrush, thumbX, (Height - 18) / 2f, 18, 18);
+
+        TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(56, 0, Width - 56, Height),
+            Enabled ? ForeColor : Color.FromArgb(110, 124, 145),
+            TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
+    }
+}
+
+internal sealed class ModernSlider : Control
+{
+    private int min = 0, max = 100, val = 50;
+    private bool dragging;
+
+    public int Minimum { get => min; set { min = value; Invalidate(); } }
+    public int Maximum { get => max; set { max = Math.Max(min + 1, value); Invalidate(); } }
+    public Color AccentColor { get; set; } = Color.FromArgb(59, 130, 246);
+    public event EventHandler? ValueChanged;
+
+    public int Value
+    {
+        get => val;
+        set
+        {
+            int clamped = Math.Clamp(value, min, max);
+            if (clamped == val) return;
+            val = clamped;
+            Invalidate();
+            ValueChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public ModernSlider()
+    {
+        DoubleBuffered = true;
+        Cursor = Cursors.Hand;
+    }
+
+    private void UpdateFromMouse(int x)
+    {
+        if (!Enabled) return;
+        float ratio = Math.Clamp((x - 10f) / Math.Max(1, Width - 20f), 0f, 1f);
+        Value = min + (int)Math.Round(ratio * (max - min));
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e) { dragging = true; UpdateFromMouse(e.X); base.OnMouseDown(e); }
+    protected override void OnMouseMove(MouseEventArgs e) { if (dragging) UpdateFromMouse(e.X); base.OnMouseMove(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { dragging = false; base.OnMouseUp(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        int cy = Height / 2;
+        float trackW = Math.Max(10, Width - 20);
+        float ratio = (val - min) / (float)(max - min);
+        float fillW = trackW * ratio;
+
+        using var trackPath = RoundedCard.CreateRoundedPath(new RectangleF(10, cy - 3, trackW, 6), 3);
+        using var trackBrush = new SolidBrush(Color.FromArgb(40, 52, 74));
+        e.Graphics.FillPath(trackBrush, trackPath);
+
+        if (fillW > 2)
+        {
+            using var fillPath = RoundedCard.CreateRoundedPath(new RectangleF(10, cy - 3, fillW, 6), 3);
+            using var fillBrush = new SolidBrush(Enabled ? AccentColor : Color.FromArgb(75, 90, 114));
+            e.Graphics.FillPath(fillBrush, fillPath);
+        }
+
+        float tx = 10 + fillW;
+        using var thumbBrush = new SolidBrush(Enabled ? Color.White : Color.FromArgb(142, 158, 181));
+        using var ringPen = new Pen(Enabled ? AccentColor : Color.FromArgb(75, 90, 114), 2.5f);
+        e.Graphics.FillEllipse(thumbBrush, tx - 8, cy - 8, 16, 16);
+        e.Graphics.DrawEllipse(ringPen, tx - 8, cy - 8, 16, 16);
+    }
+}
+
+internal sealed class DarkComboBox : ComboBox
+{
+    public DarkComboBox()
+    {
+        DrawMode = DrawMode.OwnerDrawFixed;
+        DropDownStyle = ComboBoxStyle.DropDownList;
+        FlatStyle = FlatStyle.Flat;
+        BackColor = Color.FromArgb(29, 39, 57);
+        ForeColor = Color.FromArgb(238, 243, 250);
+        ItemHeight = 32;
+    }
+
+    protected override void OnDrawItem(DrawItemEventArgs e)
+    {
+        if (e.Index < 0) return;
+        bool selected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+        Color bg = selected ? Color.FromArgb(59, 130, 246) : Color.FromArgb(29, 39, 57);
+        using var brush = new SolidBrush(bg);
+        e.Graphics.FillRectangle(brush, e.Bounds);
+        string text = Items[e.Index]?.ToString() ?? "";
+        TextRenderer.DrawText(e.Graphics, text, Font, new Rectangle(e.Bounds.X + 10, e.Bounds.Y, e.Bounds.Width - 16, e.Bounds.Height),
+            Color.FromArgb(238, 243, 250), TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+    }
+}
+
+internal sealed class CursorPreviewPanel : RoundedCard
+{
+    private Point cursorPos = new(110, 110);
+    private DateTime clickAt = DateTime.MinValue;
+    private readonly System.Windows.Forms.Timer animTimer = new() { Interval = 16 };
+
+    public Color RingColor { get; set; } = Color.FromArgb(255, 205, 55);
+    public float RingOpacity { get; set; } = 0.65f;
+    public int RingSize { get; set; } = 90;
+    public bool HighlightEnabled { get; set; } = true;
+
+    public CursorPreviewPanel()
+    {
+        FillColor = Color.FromArgb(14, 19, 28);
+        BorderColor = Color.FromArgb(39, 51, 72);
+        CornerRadius = 12;
+        animTimer.Tick += (_, _) => Invalidate();
+        animTimer.Start();
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e) { cursorPos = e.Location; base.OnMouseMove(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { clickAt = DateTime.UtcNow; base.OnMouseDown(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+
+        // Subtle grid dots
+        using var dotBrush = new SolidBrush(Color.FromArgb(32, 44, 64));
+        for (int gx = 20; gx < Width - 10; gx += 24)
+            for (int gy = 20; gy < Height - 10; gy += 24)
+                e.Graphics.FillEllipse(dotBrush, gx, gy, 2, 2);
+
+        if (HighlightEnabled)
+        {
+            float age = (float)(DateTime.UtcNow - clickAt).TotalMilliseconds;
+            float pulse = age is >= 0 and < 450 ? 1f - age / 450f : 0f;
+            float radius = RingSize / 2f + pulse * RingSize * 0.25f;
+            int alphaFill = (int)(60 * RingOpacity);
+            int alphaStroke = (int)(255 * RingOpacity);
+
+            using var fill = new SolidBrush(Color.FromArgb(alphaFill, RingColor));
+            using var pen = new Pen(Color.FromArgb(alphaStroke, RingColor), 2.5f);
+            e.Graphics.FillEllipse(fill, cursorPos.X - radius, cursorPos.Y - radius, radius * 2, radius * 2);
+            e.Graphics.DrawEllipse(pen, cursorPos.X - radius, cursorPos.Y - radius, radius * 2, radius * 2);
+        }
+
+        // Minimal pointer arrow
+        var arrow = new[] {
+            cursorPos,
+            new Point(cursorPos.X, cursorPos.Y + 14),
+            new Point(cursorPos.X + 4, cursorPos.Y + 11),
+            new Point(cursorPos.X + 9, cursorPos.Y + 10)
+        };
+        using var arrowBrush = new SolidBrush(Color.White);
+        e.Graphics.FillPolygon(arrowBrush, arrow);
+
+        TextRenderer.DrawText(e.Graphics, "Arahkan & klik di sini", new Font("Segoe UI", 8F),
+            new Rectangle(0, Height - 26, Width, 20), Color.FromArgb(142, 158, 181),
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) animTimer.Dispose();
+        base.Dispose(disposing);
     }
 }
 
@@ -694,7 +1535,7 @@ internal sealed class CursorOverlay : Form
         Point p = Cursor.Position;
         int x = p.X - virtualBounds.X, y = p.Y - virtualBounds.Y;
         float age = (float)(DateTime.UtcNow - clickTime).TotalMilliseconds;
-        float pulse = age >= 0 && age < 500 ? 1f - age / 500f : 0f;
+        float pulse = age is >= 0 and < 500 ? 1f - age / 500f : 0f;
         float radius = diameter / 2f + pulse * diameter * 0.45f;
         float d = radius * 2;
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
