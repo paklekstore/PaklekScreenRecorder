@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
 namespace PaklekScreenRecorder;
@@ -44,12 +46,26 @@ public sealed class MainForm : Form
 
     private readonly SidebarNavButton navHome = new();
     private readonly SidebarNavButton navScreen = new();
+    private readonly SidebarNavButton navMedia = new();
     private readonly SidebarNavButton navMouse = new();
     private readonly SidebarNavButton navOutput = new();
 
-    // Persistent Settings Controls
+    // Persistent Settings Controls: Screen
     private readonly DarkComboBox monitorBox = new();
     private readonly DarkComboBox fpsBox = new();
+    private readonly Label monitorInfoLabel = new();
+
+    // Persistent Settings Controls: Audio Input & Draggable Webcam Overlay
+    private readonly ModernSwitch audioSwitch = new();
+    private readonly DarkComboBox audioBox = new();
+    private readonly ModernSwitch webcamSwitch = new();
+    private readonly DarkComboBox webcamBox = new();
+    private readonly DarkComboBox webcamShapeBox = new();
+    private readonly DarkComboBox webcamPosBox = new();
+    private readonly DarkComboBox webcamSizeBox = new();
+    private readonly Label mediaStatusLabel = new();
+
+    // Persistent Settings Controls: Mouse & Storage
     private readonly TextBox folderBox = new();
     private readonly ModernSwitch highlightSwitch = new();
     private readonly ModernSlider opacitySlider = new();
@@ -57,13 +73,14 @@ public sealed class MainForm : Form
     private readonly Label opacityValue = new();
     private readonly Label sizeValue = new();
     private readonly StudioButton colorButton = new();
-    private readonly Label monitorInfoLabel = new();
 
     // Recording & Overlay State
     private readonly System.Windows.Forms.Timer recordingTimer = new() { Interval = 250 };
     private readonly Stopwatch recordingStopwatch = new();
     private Process? recorder;
     private CursorOverlay? cursorOverlay;
+    private WebcamOverlay? webcamOverlay;
+    private Point? savedWebcamLocation;
     private CursorPreviewPanel? activeCursorPreview;
     private bool paused;
     private string outputFile = "";
@@ -75,8 +92,8 @@ public sealed class MainForm : Form
     {
         Text = "Paklek Screen Recorder";
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(1040, 720);
-        Size = new Size(1240, 820);
+        MinimumSize = new Size(1060, 740);
+        Size = new Size(1260, 840);
         BackColor = Bg;
         ForeColor = MainText;
         Font = new Font("Segoe UI", 9.5F);
@@ -86,6 +103,7 @@ public sealed class MainForm : Form
         InitializePersistentControls();
         BuildShell();
         RefreshMonitorList();
+        _ = RefreshMediaDevicesAsync();
         ShowPage("home");
 
         recordingTimer.Tick += (_, _) => UpdateTimerDisplay();
@@ -95,6 +113,7 @@ public sealed class MainForm : Form
             recordingTimer.Stop();
             recordingTimer.Dispose();
             StopCursorOverlay();
+            StopWebcamOverlay();
             if (recorder is { HasExited: false }) StopRecording();
             if (runtimeIconHandle != IntPtr.Zero) DestroyIcon(runtimeIconHandle);
         };
@@ -124,14 +143,68 @@ public sealed class MainForm : Form
 
     private void InitializePersistentControls()
     {
-        // Monitor dropdown
+        // Monitor & FPS dropdowns
         monitorBox.Font = new Font("Segoe UI", 9.5F);
         monitorBox.SelectedIndexChanged += (_, _) => UpdateMonitorInfoLabel();
 
-        // FPS dropdown
         fpsBox.Font = new Font("Segoe UI", 9.5F);
         fpsBox.Items.AddRange(new object[] { "15 FPS", "24 FPS", "30 FPS", "60 FPS" });
         fpsBox.SelectedItem = "30 FPS";
+
+        // Audio Input controls
+        audioSwitch.Checked = false;
+        audioSwitch.CheckedChanged += (_, _) => UpdateMediaControlsState();
+        audioBox.Font = new Font("Segoe UI", 9.5F);
+
+        // Webcam Source & Draggable Overlay controls
+        webcamSwitch.Checked = false;
+        webcamSwitch.CheckedChanged += (_, _) => UpdateMediaControlsState();
+        webcamBox.Font = new Font("Segoe UI", 9.5F);
+
+        webcamShapeBox.Font = new Font("Segoe UI", 9.5F);
+        webcamShapeBox.Items.AddRange(new object[]
+        {
+            new WebcamShapeChoice("Kotak (Rounded)", WebcamShape.Square),
+            new WebcamShapeChoice("Bulat (Lingkaran)", WebcamShape.Circle)
+        });
+        webcamShapeBox.SelectedIndex = 1;
+        webcamShapeBox.SelectedIndexChanged += (_, _) =>
+        {
+            if (webcamOverlay != null && webcamShapeBox.SelectedItem is WebcamShapeChoice sc)
+                webcamOverlay.SetShape(sc.Shape);
+        };
+
+        webcamPosBox.Font = new Font("Segoe UI", 9.5F);
+        webcamPosBox.Items.AddRange(new object[]
+        {
+            new WebcamPositionChoice("Kanan Bawah", WebcamCorner.BottomRight),
+            new WebcamPositionChoice("Kiri Bawah", WebcamCorner.BottomLeft),
+            new WebcamPositionChoice("Kanan Atas", WebcamCorner.TopRight),
+            new WebcamPositionChoice("Kiri Atas", WebcamCorner.TopLeft)
+        });
+        webcamPosBox.SelectedIndex = 0;
+        webcamPosBox.SelectedIndexChanged += (_, _) =>
+        {
+            savedWebcamLocation = null;
+            if (webcamOverlay != null && monitorBox.SelectedItem is MonitorChoice m)
+            {
+                var corner = (webcamPosBox.SelectedItem as WebcamPositionChoice)?.Corner ?? WebcamCorner.BottomRight;
+                webcamOverlay.Location = ComputeWebcamStartLocation(m.Bounds, webcamOverlay.Width, webcamOverlay.Height, corner);
+            }
+        };
+
+        webcamSizeBox.Font = new Font("Segoe UI", 9.5F);
+        webcamSizeBox.Items.AddRange(new object[]
+        {
+            new WebcamSizeChoice("Kecil (200 px)", 200),
+            new WebcamSizeChoice("Sedang (280 px)", 280),
+            new WebcamSizeChoice("Besar (360 px)", 360)
+        });
+        webcamSizeBox.SelectedIndex = 1;
+
+        mediaStatusLabel.Text = "Mendeteksi mikrofon dan webcam via FFmpeg DirectShow...";
+        mediaStatusLabel.ForeColor = Muted;
+        mediaStatusLabel.Font = new Font("Segoe UI", 8.5F);
 
         // Output folder
         folderBox.Text = Path.Combine(
@@ -174,11 +247,11 @@ public sealed class MainForm : Form
         sizeValue.Text = $"{sizeSlider.Value} px";
 
         colorButton.Click += (_, _) => ChooseHighlightColor();
+        UpdateMediaControlsState();
     }
 
     private void BuildShell()
     {
-        // Sidebar Navigation
         var sidebar = new Panel
         {
             Dock = DockStyle.Left,
@@ -207,10 +280,11 @@ public sealed class MainForm : Form
         AddLabel(sidebar, "MENU UTAMA", 20, 96, 180, 18, 7.5F, true, Muted);
 
         ConfigureNav(navHome, "Dashboard", AppIconKind.Home, 122, "home");
-        ConfigureNav(navScreen, "Pengaturan Layar", AppIconKind.Monitor, 172, "screen");
-        ConfigureNav(navMouse, "Pengaturan Mouse", AppIconKind.Mouse, 222, "mouse");
-        ConfigureNav(navOutput, "Penyimpanan", AppIconKind.Folder, 272, "output");
-        sidebar.Controls.AddRange(new Control[] { navHome, navScreen, navMouse, navOutput });
+        ConfigureNav(navScreen, "Pengaturan Layar", AppIconKind.Monitor, 170, "screen");
+        ConfigureNav(navMedia, "Audio & Webcam", AppIconKind.Webcam, 218, "media");
+        ConfigureNav(navMouse, "Pengaturan Mouse", AppIconKind.Mouse, 266, "mouse");
+        ConfigureNav(navOutput, "Penyimpanan", AppIconKind.Folder, 314, "output");
+        sidebar.Controls.AddRange(new Control[] { navHome, navScreen, navMedia, navMouse, navOutput });
 
         var sidebarBottom = new Panel { Dock = DockStyle.Bottom, Height = 68, BackColor = SidebarBg };
         var sideLine = new Panel { Dock = DockStyle.Top, Height = 1, BackColor = Line };
@@ -219,7 +293,6 @@ public sealed class MainForm : Form
         AddLabel(sidebarBottom, "MP4 · H.264 · Tanpa Watermark", 4, 36, 210, 18, 8F, false, Green);
         sidebar.Controls.Add(sidebarBottom);
 
-        // Main Workspace Area
         var main = new Panel { Dock = DockStyle.Fill, BackColor = Bg };
 
         var topbar = new Panel { Dock = DockStyle.Top, Height = 88, BackColor = Bg, Padding = new Padding(32, 16, 32, 10) };
@@ -281,7 +354,6 @@ public sealed class MainForm : Form
             e.Graphics.DrawLine(pen, 0, 0, bar.Width, 0);
         };
 
-        // Left: Session file info + live timer
         timerLabel.Text = "00:00:00";
         timerLabel.Font = new Font("Consolas", 13F, FontStyle.Bold);
         timerLabel.ForeColor = MainText;
@@ -295,7 +367,6 @@ public sealed class MainForm : Form
         fileLabel.Size = new Size(340, 22);
         fileLabel.AutoEllipsis = true;
 
-        // Center/Right: Action Controls
         recordButton.Text = "Mulai Rekam";
         recordButton.IconKind = AppIconKind.Record;
         recordButton.FillColor = Red;
@@ -345,6 +416,7 @@ public sealed class MainForm : Form
         {
             (navHome, "home"),
             (navScreen, "screen"),
+            (navMedia, "media"),
             (navMouse, "mouse"),
             (navOutput, "output")
         })
@@ -358,6 +430,11 @@ public sealed class MainForm : Form
                 pageTitle.Text = "Pengaturan Layar";
                 pageSubtitle.Text = "Pilih monitor sumber dan frame rate rekaman video.";
                 BuildScreenPage();
+                break;
+            case "media":
+                pageTitle.Text = "Audio & Webcam";
+                pageSubtitle.Text = "Atur mikrofon, bentuk kamera (Kotak/Bulat), serta overlay webcam yang bisa digeser saat merekam.";
+                BuildMediaPage();
                 break;
             case "mouse":
                 pageTitle.Text = "Pengaturan Mouse";
@@ -399,7 +476,6 @@ public sealed class MainForm : Form
     {
         int w = Math.Max(640, content.ClientSize.Width - 64);
 
-        // Hero Welcome Card
         var welcome = new RoundedCard
         {
             Location = new Point(32, 8),
@@ -410,12 +486,12 @@ public sealed class MainForm : Form
             CornerRadius = 12
         };
         AddLabel(welcome, "Siap membuat rekaman layar?", 24, 22, 520, 32, 16F, true, MainText);
-        AddLabel(welcome, "Konfigurasikan layar, sorotan kursor, dan folder simpan sebelum menekan Mulai Rekam.", 24, 60, 680, 22, 9.2F, false, Muted);
+        AddLabel(welcome, "Atur monitor, input mikrofon, overlay webcam geser (Kotak/Bulat), dan sorotan kursor.", 24, 60, 680, 22, 9.2F, false, Muted);
 
-        var quickRec = new StudioButton
+        var quickMedia = new StudioButton
         {
-            Text = "Pilih Layar",
-            IconKind = AppIconKind.Monitor,
+            Text = "Audio & Cam",
+            IconKind = AppIconKind.Webcam,
             FillColor = CardAlt,
             HoverColor = Color.FromArgb(40, 52, 74),
             ForeColor = MainText,
@@ -423,44 +499,48 @@ public sealed class MainForm : Form
             Location = new Point(w - 170, 39),
             Anchor = AnchorStyles.Top | AnchorStyles.Right
         };
-        quickRec.Click += (_, _) => ShowPage("screen");
-        welcome.Controls.Add(quickRec);
+        quickMedia.Click += (_, _) => ShowPage("media");
+        welcome.Controls.Add(quickMedia);
         content.Controls.Add(welcome);
 
-        // 3 Summary Cards
         var statsGrid = new TableLayoutPanel
         {
             Location = new Point(32, 142),
             Size = new Size(w, 120),
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-            ColumnCount = 3,
+            ColumnCount = 4,
             RowCount = 1,
             BackColor = Bg,
             Margin = Padding.Empty
         };
-        statsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33F));
-        statsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33F));
-        statsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.34F));
+        statsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
+        statsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
+        statsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
+        statsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
 
         string fpsText = fpsBox.SelectedItem?.ToString() ?? "30 FPS";
+        string audioText = audioSwitch.Checked ? (audioBox.SelectedItem?.ToString() ?? "Mikrofon Aktif") : "Nonaktif (Mute)";
+        string shapeLabel = (webcamShapeBox.SelectedItem as WebcamShapeChoice)?.Shape == WebcamShape.Circle ? "Bulat" : "Kotak";
+        string webcamText = webcamSwitch.Checked ? $"{shapeLabel} · Geser Bebas" : "Nonaktif";
         string mouseText = highlightSwitch.Checked ? $"Aktif · {opacitySlider.Value}%" : "Nonaktif";
-        statsGrid.Controls.Add(BuildStatCard("SUMBER LAYAR", monitorBox.SelectedItem?.ToString() ?? "Semua Layar", AppIconKind.Monitor, Blue, 0), 0, 0);
-        statsGrid.Controls.Add(BuildStatCard("SOROTAN MOUSE", mouseText, AppIconKind.Mouse, Green, 8), 1, 0);
-        statsGrid.Controls.Add(BuildStatCard("FORMAT OUTPUT", $"MP4 · H.264 · {fpsText}", AppIconKind.Video, Amber, 8), 2, 0);
+
+        statsGrid.Controls.Add(BuildStatCard("SUMBER LAYAR", $"{monitorBox.SelectedItem} · {fpsText}", AppIconKind.Monitor, Blue, 0), 0, 0);
+        statsGrid.Controls.Add(BuildStatCard("INPUT AUDIO", audioText, AppIconKind.Mic, Green, 8), 1, 0);
+        statsGrid.Controls.Add(BuildStatCard("WEBCAM PIP", webcamText, AppIconKind.Webcam, Amber, 8), 2, 0);
+        statsGrid.Controls.Add(BuildStatCard("SOROTAN MOUSE", mouseText, AppIconKind.Mouse, Blue, 8), 3, 0);
         content.Controls.Add(statsGrid);
 
-        // Quick Configuration Summary Card
-        var quick = MakeCard("Ringkasan Konfigurasi Aktif", "Akses cepat ke pengaturan utama sebelum sesi rekaman dimulai.", 278, 198);
+        var quick = MakeCard("Ringkasan Konfigurasi Aktif", "Jendela webcam mengambang dapat Anda seret ke posisi mana saja saat merekam.", 278, 210);
 
-        AddLabel(quick, "Monitor aktif", 24, 86, 140, 20, 8.8F, true, Muted);
-        var monVal = AddLabel(quick, monitorBox.SelectedItem?.ToString() ?? "Belum dipilih", 24, 108, w - 210, 22, 9.8F, true, MainText);
+        AddLabel(quick, "Monitor & Format", 24, 86, 160, 20, 8.8F, true, Muted);
+        var monVal = AddLabel(quick, $"{monitorBox.SelectedItem} · MP4 H.264 ({fpsText})", 24, 108, w - 210, 22, 9.5F, true, MainText);
         monVal.AutoEllipsis = true;
         monVal.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
 
-        AddLabel(quick, "Folder simpan", 24, 140, 140, 20, 8.8F, true, Muted);
-        var dirVal = AddLabel(quick, folderBox.Text, 24, 162, w - 210, 22, 9.2F, false, Muted);
-        dirVal.AutoEllipsis = true;
-        dirVal.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        AddLabel(quick, "Audio & Webcam", 24, 138, 160, 20, 8.8F, true, Muted);
+        var avVal = AddLabel(quick, $"Audio: {audioText}  ·  Webcam: {webcamText}", 24, 160, w - 210, 22, 9.2F, false, Muted);
+        avVal.AutoEllipsis = true;
+        avVal.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
 
         var openFolderBtn = new StudioButton
         {
@@ -470,7 +550,7 @@ public sealed class MainForm : Form
             HoverColor = Color.FromArgb(40, 52, 74),
             ForeColor = MainText,
             Size = new Size(146, 38),
-            Location = new Point(w - 170, 126),
+            Location = new Point(w - 170, 132),
             Anchor = AnchorStyles.Top | AnchorStyles.Right
         };
         openFolderBtn.Click += (_, _) => OpenOutputFolder();
@@ -490,7 +570,7 @@ public sealed class MainForm : Form
             CornerRadius = 12
         };
 
-        var iconBox = new Panel { Location = new Point(18, 18), Size = new Size(34, 34), BackColor = Color.Transparent };
+        var iconBox = new Panel { Location = new Point(16, 18), Size = new Size(34, 34), BackColor = Color.Transparent };
         iconBox.Paint += (_, e) =>
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -501,8 +581,8 @@ public sealed class MainForm : Form
         };
         card.Controls.Add(iconBox);
 
-        AddLabel(card, heading, 62, 24, 190, 18, 7.8F, true, Muted);
-        var valLabel = AddLabel(card, value, 18, 68, 250, 26, 11F, true, MainText);
+        AddLabel(card, heading, 58, 24, 150, 18, 7.6F, true, Muted);
+        var valLabel = AddLabel(card, value, 16, 68, 200, 26, 10.2F, true, MainText);
         valLabel.AutoEllipsis = true;
         valLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         return card;
@@ -540,6 +620,81 @@ public sealed class MainForm : Form
         content.Controls.Add(fpsCard);
     }
 
+    private void BuildMediaPage()
+    {
+        var audioCard = MakeCard("Sumber Audio Input (Mikrofon)", "Rekam suara narasi dari mikrofon atau antarmuka audio Windows (DirectShow).", 8, 228);
+        int innerW = audioCard.Width - 48;
+
+        audioSwitch.Location = new Point(24, 84);
+        audioSwitch.Size = new Size(340, 32);
+        audioSwitch.Text = "Rekam Audio Input (AAC 192 kbps)";
+        audioCard.Controls.Add(audioSwitch);
+
+        var refreshBtn = new StudioButton
+        {
+            Text = "Muat Ulang Perangkat",
+            IconKind = AppIconKind.Refresh,
+            FillColor = CardAlt,
+            HoverColor = Color.FromArgb(40, 52, 74),
+            ForeColor = MainText,
+            Size = new Size(188, 34),
+            Location = new Point(audioCard.Width - 212, 82),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right
+        };
+        refreshBtn.Click += async (_, _) => await RefreshMediaDevicesAsync();
+        audioCard.Controls.Add(refreshBtn);
+
+        AddLabel(audioCard, "Perangkat Mikrofon / Audio", 24, 128, 260, 20, 9F, true, MainText);
+        audioBox.Location = new Point(24, 154);
+        audioBox.Size = new Size(innerW, 40);
+        audioBox.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        audioCard.Controls.Add(audioBox);
+
+        mediaStatusLabel.Location = new Point(24, 198);
+        mediaStatusLabel.Size = new Size(innerW, 20);
+        mediaStatusLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        audioCard.Controls.Add(mediaStatusLabel);
+
+        // Webcam Source & Draggable Overlay Card
+        var camCard = MakeCard("Sumber Webcam (Mengambang & Bisa Digeser)", "Tampilkan kamera webcam di layar dalam bentuk Kotak atau Bulat; seret bebas saat merekam.", 254, 306);
+
+        webcamSwitch.Location = new Point(24, 84);
+        webcamSwitch.Size = new Size(340, 32);
+        webcamSwitch.Text = "Aktifkan Overlay Webcam (Drag Bebas)";
+        camCard.Controls.Add(webcamSwitch);
+
+        AddLabel(camCard, "Perangkat Kamera / Webcam", 24, 128, 260, 20, 9F, true, MainText);
+        webcamBox.Location = new Point(24, 154);
+        webcamBox.Size = new Size(innerW, 40);
+        webcamBox.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        camCard.Controls.Add(webcamBox);
+
+        int colW = Math.Max(160, (innerW - 32) / 3);
+        AddLabel(camCard, "Bentuk Area Webcam", 24, 204, colW, 20, 8.8F, true, Muted);
+        webcamShapeBox.Location = new Point(24, 226);
+        webcamShapeBox.Size = new Size(colW, 38);
+        webcamShapeBox.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+        camCard.Controls.Add(webcamShapeBox);
+
+        AddLabel(camCard, "Posisi Awal (Bisa Digeser)", 24 + colW + 16, 204, colW, 20, 8.8F, true, Muted);
+        webcamPosBox.Location = new Point(24 + colW + 16, 226);
+        webcamPosBox.Size = new Size(colW, 38);
+        webcamPosBox.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+        camCard.Controls.Add(webcamPosBox);
+
+        AddLabel(camCard, "Ukuran Tampilan", 24 + (colW + 16) * 2, 204, colW, 20, 8.8F, true, Muted);
+        webcamSizeBox.Location = new Point(24 + (colW + 16) * 2, 226);
+        webcamSizeBox.Size = new Size(colW, 38);
+        webcamSizeBox.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        camCard.Controls.Add(webcamSizeBox);
+
+        AddLabel(camCard, "Tips: Saat rekaman berjalan, klik dan seret jendela kamera untuk memindah posisinya secara langsung.", 24, 274, innerW, 20, 8.5F, false, Green);
+
+        UpdateMediaControlsState();
+        content.Controls.Add(audioCard);
+        content.Controls.Add(camCard);
+    }
+
     private void BuildMousePage()
     {
         var card = MakeCard("Sorotan Kursor & Efek Klik", "Lingkaran visual mengikuti pointer saat merekam agar penonton mudah mengikuti aksi Anda.", 8, 460);
@@ -550,7 +705,6 @@ public sealed class MainForm : Form
         highlightSwitch.Text = "Aktifkan Mouse Cursor Highlight";
         card.Controls.Add(highlightSwitch);
 
-        // Left column: sliders & color
         int leftW = Math.Max(320, innerW - 260);
         AddLabel(card, "Opacity / Transparansi", 24, 142, 240, 20, 9F, true, MainText);
         opacityValue.Location = new Point(24 + leftW - 70, 142);
@@ -590,7 +744,6 @@ public sealed class MainForm : Form
 
         AddLabel(card, "Klik tombol mouse kiri/kanan akan memunculkan animasi ripple sesaat.", 24, 396, leftW, 22, 8.5F, false, Muted);
 
-        // Right column: Interactive Live Preview Box
         var previewBox = new CursorPreviewPanel
         {
             Location = new Point(card.Width - 244, 140),
@@ -692,6 +845,101 @@ public sealed class MainForm : Form
         UpdateMonitorInfoLabel();
     }
 
+    private async Task RefreshMediaDevicesAsync()
+    {
+        string ffmpeg = Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe");
+        if (!File.Exists(ffmpeg))
+        {
+            audioBox.Items.Clear();
+            webcamBox.Items.Clear();
+            audioBox.Items.Add("Tidak ada perangkat (ffmpeg.exe belum ditemukan)");
+            webcamBox.Items.Add("Tidak ada kamera (ffmpeg.exe belum ditemukan)");
+            audioBox.SelectedIndex = 0;
+            webcamBox.SelectedIndex = 0;
+            mediaStatusLabel.Text = "Letakkan ffmpeg.exe di folder aplikasi untuk mendeteksi mikrofon & webcam.";
+            mediaStatusLabel.ForeColor = Amber;
+            return;
+        }
+
+        mediaStatusLabel.Text = "Memindai perangkat audio dan webcam DirectShow...";
+        mediaStatusLabel.ForeColor = Muted;
+
+        var (audioDevices, videoDevices) = await Task.Run(() => QueryDirectShowDevices(ffmpeg));
+        if (IsDisposed) return;
+
+        audioBox.Items.Clear();
+        if (audioDevices.Count == 0)
+            audioBox.Items.Add("Tidak ada mikrofon terdeteksi");
+        else
+            foreach (var d in audioDevices) audioBox.Items.Add(d);
+        audioBox.SelectedIndex = 0;
+
+        webcamBox.Items.Clear();
+        if (videoDevices.Count == 0)
+            webcamBox.Items.Add("Tidak ada webcam terdeteksi");
+        else
+            foreach (var d in videoDevices) webcamBox.Items.Add(d);
+        webcamBox.SelectedIndex = 0;
+
+        mediaStatusLabel.Text = $"Terdeteksi {audioDevices.Count} input audio dan {videoDevices.Count} sumber webcam.";
+        mediaStatusLabel.ForeColor = Green;
+        UpdateMediaControlsState();
+    }
+
+    private static (List<string> Audio, List<string> Video) QueryDirectShowDevices(string ffmpegPath)
+    {
+        var audio = new List<string>();
+        var video = new List<string>();
+
+        try
+        {
+            using var proc = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = ffmpegPath,
+                    Arguments = "-hide_banner -list_devices true -f dshow -i dummy",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardError = true,
+                    RedirectStandardOutput = true
+                }
+            };
+            proc.Start();
+            string stderr = proc.StandardError.ReadToEnd();
+            proc.WaitForExit(4000);
+
+            string mode = "";
+            foreach (string rawLine in stderr.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (rawLine.Contains("DirectShow video devices", StringComparison.OrdinalIgnoreCase)) { mode = "video"; continue; }
+                if (rawLine.Contains("DirectShow audio devices", StringComparison.OrdinalIgnoreCase)) { mode = "audio"; continue; }
+                if (rawLine.Contains("Alternative name", StringComparison.OrdinalIgnoreCase)) continue;
+
+                var match = Regex.Match(rawLine, "\"([^\"]+)\"(?:\s*\((video|audio)\))?", RegexOptions.IgnoreCase);
+                if (!match.Success) continue;
+
+                string devName = match.Groups[1].Value;
+                string kind = match.Groups[2].Success ? match.Groups[2].Value.ToLowerInvariant() : mode;
+
+                if (kind == "audio" && !audio.Contains(devName)) audio.Add(devName);
+                else if (kind == "video" && !video.Contains(devName)) video.Add(devName);
+            }
+        }
+        catch { /* Ignore enumeration errors */ }
+
+        return (audio, video);
+    }
+
+    private void UpdateMediaControlsState()
+    {
+        bool hasAudio = audioBox.Items.Count > 0 && !(audioBox.SelectedItem?.ToString()?.StartsWith("Tidak ada") ?? true);
+        bool hasCam = webcamBox.Items.Count > 0 && !(webcamBox.SelectedItem?.ToString()?.StartsWith("Tidak ada") ?? true);
+
+        audioBox.Enabled = audioSwitch.Checked && hasAudio;
+        webcamBox.Enabled = webcamShapeBox.Enabled = webcamPosBox.Enabled = webcamSizeBox.Enabled = webcamSwitch.Checked && hasCam;
+    }
+
     private void UpdateMonitorInfoLabel()
     {
         if (monitorBox.SelectedItem is MonitorChoice m)
@@ -756,6 +1004,46 @@ public sealed class MainForm : Form
         timerLabel.Text = $"{(int)t.TotalHours:00}:{t.Minutes:00}:{t.Seconds:00}";
     }
 
+    private static Point ComputeWebcamStartLocation(Rectangle bounds, int camW, int camH, WebcamCorner corner)
+    {
+        const int margin = 28;
+        return corner switch
+        {
+            WebcamCorner.TopLeft => new Point(bounds.X + margin, bounds.Y + margin),
+            WebcamCorner.TopRight => new Point(bounds.Right - camW - margin, bounds.Y + margin),
+            WebcamCorner.BottomLeft => new Point(bounds.X + margin, bounds.Bottom - camH - margin),
+            _ => new Point(bounds.Right - camW - margin, bounds.Bottom - camH - margin),
+        };
+    }
+
+    private string BuildFfmpegArguments(MonitorChoice selected, int fps, string outPath)
+    {
+        Rectangle b = selected.Bounds;
+        var inputs = new List<string>
+        {
+            $"-f gdigrab -framerate {fps} -offset_x {b.X} -offset_y {b.Y} -video_size {b.Width}x{b.Height} -i desktop"
+        };
+
+        string? audioDev = audioSwitch.Checked ? audioBox.SelectedItem?.ToString() : null;
+        bool useAudio = !string.IsNullOrWhiteSpace(audioDev) && !audioDev.StartsWith("Tidak ada");
+
+        if (useAudio)
+        {
+            inputs.Add($"-f dshow -i audio=\"{audioDev}\"");
+        }
+
+        var args = new List<string>
+        {
+            "-hide_banner -y",
+            string.Join(" ", inputs),
+            "-map 0:v",
+            useAudio ? "-map 1:a -c:a aac -b:a 192k" : "-an",
+            $"-c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p -movflags +faststart \"{outPath}\""
+        };
+
+        return string.Join(" ", args);
+    }
+
     private void StartRecording()
     {
         string ffmpeg = Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe");
@@ -769,11 +1057,28 @@ public sealed class MainForm : Form
 
         try
         {
+            // Launch draggable live WebcamOverlay on desktop before gdigrab starts
+            string? camDev = webcamSwitch.Checked ? webcamBox.SelectedItem?.ToString() : null;
+            bool useCam = !string.IsNullOrWhiteSpace(camDev) && !camDev.StartsWith("Tidak ada");
+            if (useCam && camDev != null)
+            {
+                int camSize = (webcamSizeBox.SelectedItem as WebcamSizeChoice)?.Width ?? 280;
+                WebcamShape camShape = (webcamShapeBox.SelectedItem as WebcamShapeChoice)?.Shape ?? WebcamShape.Circle;
+                WebcamCorner corner = (webcamPosBox.SelectedItem as WebcamPositionChoice)?.Corner ?? WebcamCorner.BottomRight;
+                Point startPos = savedWebcamLocation ?? ComputeWebcamStartLocation(selected.Bounds, camSize, camSize, corner);
+
+                webcamOverlay = new WebcamOverlay(ffmpeg, camDev, camSize, camShape, startPos);
+                webcamOverlay.LocationChanged += (_, _) =>
+                {
+                    if (webcamOverlay != null) savedWebcamLocation = webcamOverlay.Location;
+                };
+                webcamOverlay.Show();
+            }
+
             Directory.CreateDirectory(folderBox.Text);
             outputFile = Path.Combine(folderBox.Text, $"Paklek_{DateTime.Now:yyyyMMdd_HHmmss}.mp4");
             int fps = int.Parse((fpsBox.SelectedItem?.ToString() ?? "30 FPS").Split(' ')[0]);
-            Rectangle b = selected.Bounds;
-            string args = $"-hide_banner -y -f gdigrab -framerate {fps} -offset_x {b.X} -offset_y {b.Y} -video_size {b.Width}x{b.Height} -i desktop -an -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p -movflags +faststart \"{outputFile}\"";
+            string args = BuildFfmpegArguments(selected, fps, outputFile);
 
             recorder = new Process
             {
@@ -815,6 +1120,7 @@ public sealed class MainForm : Form
         catch (Exception ex)
         {
             StopCursorOverlay();
+            StopWebcamOverlay();
             MessageBox.Show(this, ex.Message, "Gagal memulai rekaman", MessageBoxButtons.OK, MessageBoxIcon.Error);
             ResetAfterStop();
         }
@@ -823,8 +1129,20 @@ public sealed class MainForm : Form
     private void SetSettingsEnabled(bool enabled)
     {
         monitorBox.Enabled = fpsBox.Enabled = folderBox.Enabled = enabled;
-        highlightSwitch.Enabled = enabled;
-        opacitySlider.Enabled = sizeSlider.Enabled = colorButton.Enabled = enabled && highlightSwitch.Checked;
+        audioSwitch.Enabled = webcamSwitch.Enabled = highlightSwitch.Enabled = enabled;
+
+        if (enabled)
+        {
+            UpdateMediaControlsState();
+            UpdateHighlightControls();
+        }
+        else
+        {
+            audioBox.Enabled = webcamBox.Enabled = webcamPosBox.Enabled = webcamSizeBox.Enabled = false;
+            // Allow switching Kotak / Bulat shape live while recording!
+            webcamShapeBox.Enabled = webcamOverlay != null;
+            opacitySlider.Enabled = sizeSlider.Enabled = colorButton.Enabled = false;
+        }
     }
 
     private void TogglePause()
@@ -870,6 +1188,7 @@ public sealed class MainForm : Form
         if (recorder is null || recorder.HasExited)
         {
             StopCursorOverlay();
+            StopWebcamOverlay();
             ResetAfterStop();
             return;
         }
@@ -891,6 +1210,7 @@ public sealed class MainForm : Form
         catch { }
 
         StopCursorOverlay();
+        StopWebcamOverlay();
         ResetAfterStop();
 
         if (File.Exists(outputFile))
@@ -909,6 +1229,19 @@ public sealed class MainForm : Form
         cursorOverlay = null;
     }
 
+    private void StopWebcamOverlay()
+    {
+        if (webcamOverlay is null) return;
+        try
+        {
+            savedWebcamLocation = webcamOverlay.Location;
+            webcamOverlay.Close();
+            webcamOverlay.Dispose();
+        }
+        catch { }
+        webcamOverlay = null;
+    }
+
     private void ResetAfterStop()
     {
         if (IsDisposed) return;
@@ -919,6 +1252,7 @@ public sealed class MainForm : Form
         UpdateTimerDisplay();
 
         StopCursorOverlay();
+        StopWebcamOverlay();
         SetSettingsEnabled(true);
         recordButton.Enabled = true;
         pauseButton.Enabled = stopButton.Enabled = false;
@@ -941,6 +1275,241 @@ public sealed class MainForm : Form
         public MonitorChoice(string label, Rectangle bounds) { Label = label; Bounds = bounds; }
         public override string ToString() => Label;
     }
+
+    private sealed class WebcamPositionChoice
+    {
+        public string Label { get; }
+        public WebcamCorner Corner { get; }
+        public WebcamPositionChoice(string label, WebcamCorner corner) { Label = label; Corner = corner; }
+        public override string ToString() => Label;
+    }
+
+    private sealed class WebcamShapeChoice
+    {
+        public string Label { get; }
+        public WebcamShape Shape { get; }
+        public WebcamShapeChoice(string label, WebcamShape shape) { Label = label; Shape = shape; }
+        public override string ToString() => Label;
+    }
+
+    private sealed class WebcamSizeChoice
+    {
+        public string Label { get; }
+        public int Width { get; }
+        public WebcamSizeChoice(string label, int width) { Label = label; Width = width; }
+        public override string ToString() => Label;
+    }
+}
+
+internal enum WebcamShape
+{
+    Square,
+    Circle
+}
+
+internal enum WebcamCorner
+{
+    BottomRight,
+    BottomLeft,
+    TopRight,
+    TopLeft
+}
+
+internal sealed class WebcamOverlay : Form
+{
+    [DllImport("user32.dll")] private static extern bool ReleaseCapture();
+    [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hWnd, int msg, int wParam, int lParam);
+    private const int WM_NCLBUTTONDOWN = 0xA1;
+    private const int HTCAPTION = 0x2;
+
+    private readonly string ffmpegPath;
+    private readonly string deviceName;
+    private readonly int boxSize;
+    private readonly object frameLock = new();
+    private readonly CancellationTokenSource cts = new();
+
+    private WebcamShape currentShape;
+    private Bitmap? currentFrame;
+    private Process? camProcess;
+    private bool draggingHintVisible;
+
+    public WebcamOverlay(string ffmpeg, string webcamName, int size, WebcamShape shape, Point startLocation)
+    {
+        ffmpegPath = ffmpeg;
+        deviceName = webcamName;
+        boxSize = size;
+        currentShape = shape;
+
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        Size = new Size(size, size);
+        Location = startLocation;
+        BackColor = Color.FromArgb(16, 22, 33);
+        Cursor = Cursors.SizeAll;
+        DoubleBuffered = true;
+
+        ApplyShapeRegion();
+
+        MouseEnter += (_, _) => { draggingHintVisible = true; Invalidate(); };
+        MouseLeave += (_, _) => { draggingHintVisible = false; Invalidate(); };
+        MouseDown += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                ReleaseCapture();
+                SendMessage(Handle, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+            }
+        };
+
+        StartCameraStream();
+    }
+
+    public void SetShape(WebcamShape shape)
+    {
+        currentShape = shape;
+        ApplyShapeRegion();
+        Invalidate();
+    }
+
+    private void ApplyShapeRegion()
+    {
+        using var path = new GraphicsPath();
+        if (currentShape == WebcamShape.Circle)
+        {
+            path.AddEllipse(0, 0, Width, Height);
+        }
+        else
+        {
+            using var rounded = RoundedCard.CreateRoundedPath(new RectangleF(0, 0, Width, Height), 16f);
+            path.AddPath(rounded, false);
+        }
+        Region?.Dispose();
+        Region = new Region(path);
+    }
+
+    private void StartCameraStream()
+    {
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                string vf = $"hflip,scale={boxSize}:{boxSize}:force_original_aspect_ratio=increase,crop={boxSize}:{boxSize}";
+                camProcess = new Process
+                {
+                    StartInfo = new ProcessStartInfo
+                    {
+                        FileName = ffmpegPath,
+                        Arguments = $"-hide_banner -loglevel error -f dshow -video_size 640x480 -framerate 30 -i video=\"{deviceName}\" -vf \"{vf}\" -f rawvideo -pix_fmt bgr24 pipe:1",
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true
+                    }
+                };
+                camProcess.Start();
+
+                var stream = camProcess.StandardOutput.BaseStream;
+                int frameBytes = boxSize * boxSize * 3;
+                byte[] buffer = new byte[frameBytes];
+
+                while (!cts.IsCancellationRequested && !camProcess.HasExited)
+                {
+                    int read = 0;
+                    while (read < frameBytes)
+                    {
+                        int n = stream.Read(buffer, read, frameBytes - read);
+                        if (n <= 0) break;
+                        read += n;
+                    }
+                    if (read < frameBytes) break;
+
+                    var bmp = new Bitmap(boxSize, boxSize, PixelFormat.Format24bppRgb);
+                    var bmpData = bmp.LockBits(new Rectangle(0, 0, boxSize, boxSize), ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb);
+                    int srcStride = boxSize * 3;
+                    for (int row = 0; row < boxSize; row++)
+                    {
+                        Marshal.Copy(buffer, row * srcStride, bmpData.Scan0 + row * bmpData.Stride, srcStride);
+                    }
+                    bmp.UnlockBits(bmpData);
+
+                    lock (frameLock)
+                    {
+                        currentFrame?.Dispose();
+                        currentFrame = bmp;
+                    }
+
+                    if (!IsDisposed && IsHandleCreated)
+                        BeginInvoke(new Action(Invalidate));
+                }
+            }
+            catch { /* Gracefully handle webcam disconnect */ }
+        }, cts.Token);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+
+        lock (frameLock)
+        {
+            if (currentFrame != null)
+            {
+                e.Graphics.DrawImage(currentFrame, 0, 0, Width, Height);
+            }
+            else
+            {
+                using var bg = new SolidBrush(Color.FromArgb(22, 30, 44));
+                e.Graphics.FillRectangle(bg, ClientRectangle);
+                TextRenderer.DrawText(e.Graphics, "Memuat Kamera...", new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                    ClientRectangle, Color.FromArgb(142, 158, 181),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
+        }
+
+        // Crisp accent border around Kotak / Bulat edge
+        using var borderPen = new Pen(Color.FromArgb(59, 130, 246), 4f);
+        if (currentShape == WebcamShape.Circle)
+        {
+            e.Graphics.DrawEllipse(borderPen, 2, 2, Width - 4, Height - 4);
+        }
+        else
+        {
+            using var rounded = RoundedCard.CreateRoundedPath(new RectangleF(2, 2, Width - 4, Height - 4), 14f);
+            e.Graphics.DrawPath(borderPen, rounded);
+        }
+
+        if (draggingHintVisible)
+        {
+            using var pill = new SolidBrush(Color.FromArgb(175, 11, 15, 23));
+            var hintRect = new Rectangle((Width - 110) / 2, Height - 32, 110, 22);
+            using var hintPath = RoundedCard.CreateRoundedPath(hintRect, 6);
+            e.Graphics.FillPath(pill, hintPath);
+            TextRenderer.DrawText(e.Graphics, "Seret Posisi", new Font("Segoe UI", 7.8F, FontStyle.Bold),
+                hintRect, Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        cts.Cancel();
+        try
+        {
+            if (camProcess is { HasExited: false }) camProcess.Kill(true);
+            camProcess?.Dispose();
+        }
+        catch { }
+
+        lock (frameLock)
+        {
+            currentFrame?.Dispose();
+            currentFrame = null;
+        }
+        Region?.Dispose();
+        cts.Dispose();
+        base.OnFormClosing(e);
+    }
 }
 
 internal enum AppIconKind
@@ -948,6 +1517,9 @@ internal enum AppIconKind
     None,
     Home,
     Monitor,
+    Mic,
+    Webcam,
+    Refresh,
     Mouse,
     Folder,
     OpenFolder,
@@ -982,14 +1554,12 @@ internal static class AppIcons
         );
         g.FillPath(bgBrush, bgPath);
 
-        // Inner viewfinder screen frame
         float pad = rect.Width * 0.22f;
         var frameRect = new RectangleF(rect.X + pad, rect.Y + pad * 1.05f, rect.Width - pad * 2, rect.Height - pad * 2.1f);
         using var framePath = RoundedCard.CreateRoundedPath(frameRect, rect.Width * 0.1f);
         using var framePen = new Pen(Color.White, Math.Max(1.8f, rect.Width * 0.065f));
         g.DrawPath(framePen, framePath);
 
-        // Red record dot inside viewfinder
         float dotSize = rect.Width * 0.24f;
         var dotRect = new RectangleF(
             rect.X + (rect.Width - dotSize) / 2f,
@@ -1029,6 +1599,27 @@ internal static class AppIcons
                     g.DrawPath(pen, screenPath);
                 g.DrawLine(pen, x + w * 0.5f, y + h * 0.70f, x + w * 0.5f, y + h * 0.86f);
                 g.DrawLine(pen, x + w * 0.30f, y + h * 0.86f, x + w * 0.70f, y + h * 0.86f);
+                break;
+
+            case AppIconKind.Mic:
+                using (var capsule = RoundedCard.CreateRoundedPath(new RectangleF(x + w * 0.36f, y + h * 0.12f, w * 0.28f, h * 0.46f), 4.5f))
+                    g.DrawPath(pen, capsule);
+                g.DrawArc(pen, x + w * 0.24f, y + h * 0.32f, w * 0.52f, h * 0.38f, 0, 180);
+                g.DrawLine(pen, x + w * 0.50f, y + h * 0.70f, x + w * 0.50f, y + h * 0.86f);
+                g.DrawLine(pen, x + w * 0.34f, y + h * 0.86f, x + w * 0.66f, y + h * 0.86f);
+                break;
+
+            case AppIconKind.Webcam:
+                g.DrawEllipse(pen, x + w * 0.18f, y + h * 0.14f, w * 0.64f, h * 0.58f);
+                g.FillEllipse(brush, x + w * 0.40f, y + h * 0.33f, w * 0.20f, h * 0.20f);
+                g.DrawLine(pen, x + w * 0.50f, y + h * 0.72f, x + w * 0.50f, y + h * 0.86f);
+                g.DrawLine(pen, x + w * 0.28f, y + h * 0.86f, x + w * 0.72f, y + h * 0.86f);
+                break;
+
+            case AppIconKind.Refresh:
+                g.DrawArc(pen, x + w * 0.16f, y + h * 0.16f, w * 0.68f, h * 0.68f, 30, 290);
+                g.DrawLine(pen, x + w * 0.72f, y + h * 0.18f, x + w * 0.84f, y + h * 0.32f);
+                g.DrawLine(pen, x + w * 0.66f, y + h * 0.34f, x + w * 0.84f, y + h * 0.32f);
                 break;
 
             case AppIconKind.Mouse:
@@ -1425,7 +2016,6 @@ internal sealed class CursorPreviewPanel : RoundedCard
         base.OnPaint(e);
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
 
-        // Subtle grid dots
         using var dotBrush = new SolidBrush(Color.FromArgb(32, 44, 64));
         for (int gx = 20; gx < Width - 10; gx += 24)
             for (int gy = 20; gy < Height - 10; gy += 24)
@@ -1445,7 +2035,6 @@ internal sealed class CursorPreviewPanel : RoundedCard
             e.Graphics.DrawEllipse(pen, cursorPos.X - radius, cursorPos.Y - radius, radius * 2, radius * 2);
         }
 
-        // Minimal pointer arrow
         var arrow = new[] {
             cursorPos,
             new Point(cursorPos.X, cursorPos.Y + 14),
