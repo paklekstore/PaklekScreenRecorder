@@ -2,8 +2,11 @@ using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace PaklekScreenRecorder;
@@ -916,7 +919,7 @@ public sealed class MainForm : Form
                 if (rawLine.Contains("DirectShow audio devices", StringComparison.OrdinalIgnoreCase)) { mode = "audio"; continue; }
                 if (rawLine.Contains("Alternative name", StringComparison.OrdinalIgnoreCase)) continue;
 
-                var match = Regex.Match(rawLine, "\"([^\"]+)\"(?:\s*\((video|audio)\))?", RegexOptions.IgnoreCase);
+                var match = Regex.Match(rawLine, @"""([^""]+)""(?:\s*\((video|audio)\))?", RegexOptions.IgnoreCase);
                 if (!match.Success) continue;
 
                 string devName = match.Groups[1].Value;
