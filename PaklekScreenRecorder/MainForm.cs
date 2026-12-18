@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
+using System.Windows.Forms;
 
 namespace PaklekScreenRecorder;
 
@@ -11,6 +12,7 @@ public sealed class MainForm : Form
     [DllImport("ntdll.dll")]
     private static extern int NtResumeProcess(IntPtr processHandle);
 
+    private readonly ComboBox monitorBox = new();
     private readonly ComboBox fpsBox = new();
     private readonly TextBox folderBox = new();
     private readonly Button browseButton = new();
@@ -19,6 +21,8 @@ public sealed class MainForm : Form
     private readonly Button stopButton = new();
     private readonly Label statusValue = new();
     private readonly Label fileValue = new();
+    private readonly Label monitorInfo = new();
+
     private Process? recorder;
     private bool paused;
     private string outputFile = "";
@@ -36,8 +40,8 @@ public sealed class MainForm : Form
     {
         Text = "Paklek Screen Recorder";
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(900, 650);
-        Size = new Size(1120, 760);
+        MinimumSize = new Size(900, 680);
+        Size = new Size(1120, 780);
         BackColor = Bg;
         ForeColor = TextMain;
         Font = new Font("Segoe UI", 10F);
@@ -45,6 +49,8 @@ public sealed class MainForm : Form
         DoubleBuffered = true;
 
         BuildInterface();
+        RefreshMonitorList();
+
         FormClosing += (_, _) =>
         {
             if (recorder is { HasExited: false }) StopRecording();
@@ -94,7 +100,7 @@ public sealed class MainForm : Form
 
         var controlsCard = MakeCard();
         controlsCard.Dock = DockStyle.Fill;
-        controlsCard.Margin = new Padding(0, 0, 0, 0);
+        controlsCard.Margin = new Padding(0);
         controlsCard.Padding = new Padding(18, 15, 18, 12);
         BuildControlsCard(controlsCard);
 
@@ -130,25 +136,44 @@ public sealed class MainForm : Form
     private void BuildSettingsCard(Panel card)
     {
         AddText(card, "RECORDING SETTINGS", 22, 20, 300, 25, 10, true, Accent);
-        AddText(card, "Atur kualitas dan lokasi hasil rekaman.", 22, 48, 420, 22, 9, false, TextMuted);
+        AddText(card, "Pilih layar dan kualitas hasil rekaman.", 22, 48, 420, 22, 9, false, TextMuted);
 
-        AddText(card, "Frame rate", 22, 100, 150, 24, 10, true);
-        AddText(card, "Semakin tinggi FPS, gerakan semakin halus.", 22, 124, 400, 20, 8.5F, false, TextMuted);
+        AddText(card, "Screen / Monitor", 22, 84, 220, 24, 10, true);
+        monitorBox.DropDownStyle = ComboBoxStyle.DropDownList;
+        monitorBox.Location = new Point(22, 111);
+        monitorBox.Size = new Size(495, 36);
+        monitorBox.Font = new Font("Segoe UI", 9.5F);
+        monitorBox.BackColor = Panel2;
+        monitorBox.ForeColor = TextMain;
+        monitorBox.FlatStyle = FlatStyle.Flat;
+        monitorBox.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        monitorBox.SelectedIndexChanged += (_, _) => UpdateMonitorInfo();
+        card.Controls.Add(monitorBox);
+
+        monitorInfo.Text = "Pilih All screens atau salah satu monitor.";
+        monitorInfo.Location = new Point(22, 151);
+        monitorInfo.Size = new Size(495, 20);
+        monitorInfo.Font = new Font("Segoe UI", 8.5F);
+        monitorInfo.ForeColor = TextMuted;
+        card.Controls.Add(monitorInfo);
+
+        AddText(card, "Frame rate", 22, 188, 150, 24, 10, true);
+        AddText(card, "15 / 24 / 30 / 60 FPS", 22, 211, 300, 18, 8.5F, false, TextMuted);
         fpsBox.DropDownStyle = ComboBoxStyle.DropDownList;
         fpsBox.Items.AddRange(new object[] { "15 FPS", "24 FPS", "30 FPS", "60 FPS" });
         fpsBox.SelectedItem = "30 FPS";
-        fpsBox.Location = new Point(22, 151);
-        fpsBox.Size = new Size(180, 36);
+        fpsBox.Location = new Point(22, 235);
+        fpsBox.Size = new Size(180, 34);
         fpsBox.Font = new Font("Segoe UI", 10F);
         fpsBox.BackColor = Panel2;
         fpsBox.ForeColor = TextMain;
         fpsBox.FlatStyle = FlatStyle.Flat;
         card.Controls.Add(fpsBox);
 
-        AddText(card, "Save location", 22, 215, 200, 24, 10, true);
-        AddText(card, "Folder untuk menyimpan video MP4.", 22, 239, 400, 20, 8.5F, false, TextMuted);
+        AddText(card, "Save location", 22, 290, 200, 24, 10, true);
+        AddText(card, "Folder untuk menyimpan video MP4.", 22, 314, 400, 20, 8.5F, false, TextMuted);
         folderBox.Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "Paklek Recordings");
-        folderBox.Location = new Point(22, 267);
+        folderBox.Location = new Point(22, 342);
         folderBox.Size = new Size(390, 34);
         folderBox.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         folderBox.ReadOnly = true;
@@ -158,15 +183,15 @@ public sealed class MainForm : Form
         folderBox.Font = new Font("Segoe UI", 9F);
         browseButton.Text = "BROWSE";
         StyleButton(browseButton, Panel2, TextMain);
-        browseButton.Location = new Point(422, 266);
+        browseButton.Location = new Point(422, 341);
         browseButton.Size = new Size(95, 36);
         browseButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         browseButton.Click += (_, _) => ChooseFolder();
         card.Controls.AddRange(new Control[] { folderBox, browseButton });
 
-        var mode = new Panel { Location = new Point(22, 325), Size = new Size(495, 65), BackColor = Panel2, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+        var mode = new Panel { Location = new Point(22, 397), Size = new Size(495, 65), BackColor = Panel2, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
         AddText(mode, "▣   CAPTURE MODE", 14, 10, 250, 20, 9, true, Green);
-        AddText(mode, "Full desktop  •  MP4 / H.264  •  No watermark", 14, 33, 450, 20, 9, false, TextMuted);
+        AddText(mode, "Monitor selection  •  MP4 / H.264  •  No watermark", 14, 33, 460, 20, 8.5F, false, TextMuted);
         card.Controls.Add(mode);
     }
 
@@ -195,7 +220,7 @@ public sealed class MainForm : Form
 
         var tip = new Panel { Location = new Point(22, 265), Size = new Size(300, 90), BackColor = Panel2, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
         AddText(tip, "QUICK TIP", 13, 10, 250, 20, 8.5F, true, Green);
-        AddText(tip, "Sebelum merekam, tutup aplikasi yang tidak diperlukan agar hasil lebih lancar.", 13, 34, 270, 45, 8.5F, false, TextMuted);
+        AddText(tip, "Pilih monitor yang ingin direkam. Jika memakai beberapa layar, pastikan pilihan monitor sudah benar.", 13, 34, 270, 48, 8.2F, false, TextMuted);
         card.Controls.Add(tip);
     }
 
@@ -227,6 +252,34 @@ public sealed class MainForm : Form
         card.Controls.AddRange(new Control[] { recordButton, pauseButton, stopButton });
     }
 
+    private void RefreshMonitorList()
+    {
+        monitorBox.Items.Clear();
+        monitorBox.Items.Add(new MonitorChoice(
+            "All screens (virtual desktop)",
+            SystemInformation.VirtualScreen,
+            true));
+
+        foreach (var screen in Screen.AllScreens)
+        {
+            string primary = screen.Primary ? " — Primary" : "";
+            string label = $"{screen.DeviceName}{primary}  |  {screen.Bounds.Width} × {screen.Bounds.Height}";
+            monitorBox.Items.Add(new MonitorChoice(label, screen.Bounds, false));
+        }
+
+        monitorBox.SelectedIndex = 0;
+        UpdateMonitorInfo();
+    }
+
+    private void UpdateMonitorInfo()
+    {
+        if (monitorBox.SelectedItem is MonitorChoice choice)
+        {
+            var b = choice.Bounds;
+            monitorInfo.Text = $"{b.Width} × {b.Height} px   •   Position: {b.X}, {b.Y}";
+        }
+    }
+
     private void StyleButton(Button button, Color back, Color fore)
     {
         button.BackColor = back;
@@ -254,12 +307,21 @@ public sealed class MainForm : Form
             return;
         }
 
+        if (monitorBox.SelectedItem is not MonitorChoice selected)
+        {
+            MessageBox.Show(this, "Silakan pilih monitor yang akan direkam.", "Monitor belum dipilih", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
         try
         {
             Directory.CreateDirectory(folderBox.Text);
             outputFile = Path.Combine(folderBox.Text, $"Paklek_{DateTime.Now:yyyyMMdd_HHmmss}.mp4");
             int fps = int.Parse((fpsBox.SelectedItem?.ToString() ?? "30 FPS").Split(' ')[0]);
-            string args = $"-hide_banner -y -f gdigrab -framerate {fps} -i desktop -an -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p -movflags +faststart \"{outputFile}\"";
+            Rectangle bounds = selected.Bounds;
+
+            // gdigrab captures the selected rectangle from the Windows virtual desktop.
+            string args = $"-hide_banner -y -f gdigrab -framerate {fps} -offset_x {bounds.X} -offset_y {bounds.Y} -video_size {bounds.Width}x{bounds.Height} -i desktop -an -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p -movflags +faststart \"{outputFile}\"";
 
             recorder = new Process {
                 StartInfo = new ProcessStartInfo {
@@ -274,10 +336,11 @@ public sealed class MainForm : Form
             recorder.Start();
             recorder.BeginErrorReadLine();
 
-            fpsBox.Enabled = browseButton.Enabled = recordButton.Enabled = false;
+            monitorBox.Enabled = fpsBox.Enabled = browseButton.Enabled = recordButton.Enabled = false;
             pauseButton.Enabled = stopButton.Enabled = true;
             statusValue.Text = "●  RECORDING";
             statusValue.ForeColor = Red;
+            fileValue.Text = $"{selected.Label}\r\n{Path.GetFileName(outputFile)}";
         }
         catch (Exception ex)
         {
@@ -341,7 +404,7 @@ public sealed class MainForm : Form
     {
         if (IsDisposed) return;
         if (InvokeRequired) { BeginInvoke(new Action(ResetControls)); return; }
-        fpsBox.Enabled = browseButton.Enabled = recordButton.Enabled = true;
+        monitorBox.Enabled = fpsBox.Enabled = browseButton.Enabled = recordButton.Enabled = true;
         pauseButton.Enabled = stopButton.Enabled = false;
         pauseButton.Text = "Ⅱ  PAUSE";
         paused = false;
@@ -350,5 +413,21 @@ public sealed class MainForm : Form
             statusValue.Text = "●  READY";
             statusValue.ForeColor = Green;
         }
+    }
+
+    private sealed class MonitorChoice
+    {
+        public string Label { get; }
+        public Rectangle Bounds { get; }
+        public bool IsAllScreens { get; }
+
+        public MonitorChoice(string label, Rectangle bounds, bool isAllScreens)
+        {
+            Label = label;
+            Bounds = bounds;
+            IsAllScreens = isAllScreens;
+        }
+
+        public override string ToString() => Label;
     }
 }
