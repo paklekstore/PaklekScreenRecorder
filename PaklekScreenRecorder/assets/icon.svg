@@ -12,6 +12,6 @@
   <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#paklekBg)"/>
   <rect x="108" y="128" width="296" height="224" rx="44" fill="none" stroke="#FFFFFF" stroke-width="28"/>
   <path d="M196 392 H316" stroke="#FFFFFF" stroke-width="26" stroke-linecap="round"/>
-  <circle cx="256" cy="240" r="54" fill="url(#recDot)"/>
   <circle cx="256" cy="240" r="82" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="10"/>
+  <circle cx="256" cy="240" r="54" fill="url(#recDot)"/>
 </svg>
