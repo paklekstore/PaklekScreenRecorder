@@ -1,22 +1,32 @@
-name: Build Portable Windows
+
+name: Build Windows App & Installer
 
 on:
-  workflow_dispatch:
   push:
-    branches: ["main"]
+    branches: [ main ]
+  workflow_dispatch:
 
 jobs:
-  build:
+  build-installer:
     runs-on: windows-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup .NET
+      - name: Setup .NET 8
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Prepare publish directory
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "PaklekScreenRecorder\publish\win-x64" | Out-Null
 
       - name: Download FFmpeg
         shell: pwsh
@@ -25,20 +35,21 @@ jobs:
           Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP\ffmpeg.zip"
           Expand-Archive "$env:RUNNER_TEMP\ffmpeg.zip" "$env:RUNNER_TEMP\ffmpeg" -Force
           $ffmpeg = Get-ChildItem "$env:RUNNER_TEMP\ffmpeg" -Recurse -Filter ffmpeg.exe | Select-Object -First 1
-          New-Item -ItemType Directory -Force -Path "PaklekScreenRecorder\publish" | Out-Null
-          Copy-Item $ffmpeg.FullName "PaklekScreenRecorder\publish\ffmpeg.exe"
+          if (-not $ffmpeg) { throw "ffmpeg.exe tidak ditemukan" }
+          Copy-Item $ffmpeg.FullName "PaklekScreenRecorder\publish\win-x64\ffmpeg.exe"
 
       - name: Publish application
-        run: dotnet publish PaklekScreenRecorder/PaklekScreenRecorder.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o PaklekScreenRecorder/publish
+        run: dotnet publish PaklekScreenRecorder/PaklekScreenRecorder.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o PaklekScreenRecorder/publish/win-x64
 
-      - name: Package portable ZIP
+      - name: Build Windows Installer
         shell: pwsh
         run: |
-          Copy-Item README_ID.txt PaklekScreenRecorder/publish/README_ID.txt
-          Compress-Archive -Path "PaklekScreenRecorder/publish/*" -DestinationPath "PaklekScreenRecorder-Portable-Windows-x64.zip" -Force
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "PaklekScreenRecorder\installer\PaklekScreenRecorder.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Build installer gagal" }
 
-      - name: Upload artifact
+      - name: Upload Setup Installer
         uses: actions/upload-artifact@v4
         with:
-          name: PaklekScreenRecorder-Portable-Windows-x64
-          path: PaklekScreenRecorder-Portable-Windows-x64.zip
+          name: PaklekScreenRecorder-Setup-win-x64
+          path: PaklekScreenRecorder/dist-installer/*.exe
+          if-no-files-found: error
