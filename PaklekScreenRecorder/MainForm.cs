@@ -93,7 +93,7 @@ public sealed class MainForm : Form
     private WebcamOverlay? webcamOverlay;
     private Point? savedWebcamLocation;
     private CursorPreviewPanel? activeCursorPreview;
-    private WebcamPreviewPanel? activeWebcamPreview;
+    private LiveCompositePreviewPanel? activeLivePreview;
     private StudioButton? activePreviewToggleBtn;
     private bool paused;
     private string outputFile = "";
@@ -174,19 +174,25 @@ public sealed class MainForm : Form
         monitorBox.SelectedIndexChanged += (_, _) =>
         {
             UpdateMonitorInfoLabel();
+            PushOptionsToLivePreview();
             SaveSettings();
         };
 
         fpsBox.Font = new Font("Segoe UI", 9.5F);
         fpsBox.Items.AddRange(new object[] { "15 FPS", "24 FPS", "30 FPS", "60 FPS" });
         fpsBox.SelectedItem = "30 FPS";
-        fpsBox.SelectedIndexChanged += (_, _) => SaveSettings();
+        fpsBox.SelectedIndexChanged += (_, _) =>
+        {
+            PushOptionsToLivePreview();
+            SaveSettings();
+        };
 
         // Audio Input controls
         audioSwitch.Checked = false;
         audioSwitch.CheckedChanged += (_, _) =>
         {
             UpdateMediaControlsState();
+            PushOptionsToLivePreview();
             SaveSettings();
         };
         audioBox.Font = new Font("Segoe UI", 9.5F);
@@ -240,6 +246,7 @@ public sealed class MainForm : Form
                 webcamOverlay.Location = ComputeWebcamStartLocation(m.Bounds, webcamOverlay.Width, webcamOverlay.Height, corner);
                 savedWebcamLocation = webcamOverlay.Location;
             }
+            PushOptionsToLivePreview();
             SaveSettings();
         };
 
@@ -251,7 +258,11 @@ public sealed class MainForm : Form
             new WebcamSizeChoice("Besar (360 px)", 360)
         });
         webcamSizeBox.SelectedIndex = 1;
-        webcamSizeBox.SelectedIndexChanged += (_, _) => SaveSettings();
+        webcamSizeBox.SelectedIndexChanged += (_, _) =>
+        {
+            PushOptionsToLivePreview();
+            SaveSettings();
+        };
 
         webcamBorderSwitch.Checked = false;
         webcamBorderSwitch.CheckedChanged += (_, _) =>
@@ -501,7 +512,7 @@ public sealed class MainForm : Form
 
     private void ShowPage(string page)
     {
-        if (currentPage == "media" && page != "media")
+        if (currentPage != page)
             StopWebcamPreview();
 
         currentPage = page;
@@ -573,37 +584,66 @@ public sealed class MainForm : Form
     {
         int w = Math.Max(640, content.ClientSize.Width - 64);
 
-        var welcome = new RoundedCard
-        {
-            Location = new Point(32, 8),
-            Size = new Size(w, 118),
-            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-            FillColor = CardBg,
-            BorderColor = Line,
-            CornerRadius = 12
-        };
-        AddLabel(welcome, "Siap membuat rekaman layar?", 24, 22, 520, 32, 16F, true, MainText);
-        AddLabel(welcome, "Atur monitor, input mikrofon, webcam Green Screen tanpa bingkai, dan sorotan kursor.", 24, 60, 680, 22, 9.2F, false, Muted);
+        // Live Composite Recording Preview Card (Screen + Webcam Green Screen + Cursor Highlight)
+        var previewCard = MakeCard(
+            "Pratinjau Live Rekaman",
+            "Menampilkan layar sumber, webcam Green Screen, dan sorotan mouse persis seperti hasil rekaman. Geser webcam langsung di sini.",
+            8,
+            378
+        );
 
-        var quickMedia = new StudioButton
+        var previewPanel = CreateAttachedLivePreview(previewCard, 24, 78, w - 48, 246);
+        previewPanel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+
+        var toggleBtn = new StudioButton
         {
-            Text = "Audio & Cam",
-            IconKind = AppIconKind.Webcam,
+            Text = "Hentikan Pratinjau",
+            IconKind = AppIconKind.Video,
             FillColor = CardAlt,
             HoverColor = Color.FromArgb(40, 52, 74),
             ForeColor = MainText,
-            Size = new Size(146, 40),
-            Location = new Point(w - 170, 39),
+            Size = new Size(176, 36),
+            Location = new Point(24, 332),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left
+        };
+        toggleBtn.Click += (_, _) => ToggleWebcamPreviewManually();
+        activePreviewToggleBtn = toggleBtn;
+        previewCard.Controls.Add(toggleBtn);
+
+        var quickMedia = new StudioButton
+        {
+            Text = "Atur Audio & Cam",
+            IconKind = AppIconKind.Webcam,
+            FillColor = Blue,
+            HoverColor = BlueHover,
+            ForeColor = Color.White,
+            Size = new Size(172, 36),
+            Location = new Point(w - 196, 332),
             Anchor = AnchorStyles.Top | AnchorStyles.Right
         };
         quickMedia.Click += (_, _) => ShowPage("media");
-        welcome.Controls.Add(quickMedia);
-        content.Controls.Add(welcome);
+        previewCard.Controls.Add(quickMedia);
+
+        var openFolderBtn = new StudioButton
+        {
+            Text = "Buka Folder",
+            IconKind = AppIconKind.OpenFolder,
+            FillColor = CardAlt,
+            HoverColor = Color.FromArgb(40, 52, 74),
+            ForeColor = MainText,
+            Size = new Size(138, 36),
+            Location = new Point(w - 346, 332),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right
+        };
+        openFolderBtn.Click += (_, _) => OpenOutputFolder();
+        previewCard.Controls.Add(openFolderBtn);
+
+        content.Controls.Add(previewCard);
 
         var statsGrid = new TableLayoutPanel
         {
-            Location = new Point(32, 142),
-            Size = new Size(w, 120),
+            Location = new Point(32, 400),
+            Size = new Size(w, 114),
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
             ColumnCount = 4,
             RowCount = 1,
@@ -629,33 +669,7 @@ public sealed class MainForm : Form
         statsGrid.Controls.Add(BuildStatCard("SOROTAN MOUSE", mouseText, AppIconKind.Mouse, Blue, 8), 3, 0);
         content.Controls.Add(statsGrid);
 
-        var quick = MakeCard("Ringkasan Konfigurasi Aktif", "Aktifkan Green Screen & Tanpa Bingkai agar hanya sosok pembicara yang tampil di atas layar utama.", 278, 210);
-
-        AddLabel(quick, "Monitor & Format", 24, 86, 160, 20, 8.8F, true, Muted);
-        var monVal = AddLabel(quick, $"{monitorBox.SelectedItem} · MP4 H.264 ({fpsText})", 24, 108, w - 210, 22, 9.5F, true, MainText);
-        monVal.AutoEllipsis = true;
-        monVal.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-
-        AddLabel(quick, "Audio & Webcam", 24, 138, 160, 20, 8.8F, true, Muted);
-        var avVal = AddLabel(quick, $"Audio: {audioText}  ·  Webcam: {webcamText}", 24, 160, w - 210, 22, 9.2F, false, Muted);
-        avVal.AutoEllipsis = true;
-        avVal.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-
-        var openFolderBtn = new StudioButton
-        {
-            Text = "Buka Folder",
-            IconKind = AppIconKind.OpenFolder,
-            FillColor = CardAlt,
-            HoverColor = Color.FromArgb(40, 52, 74),
-            ForeColor = MainText,
-            Size = new Size(146, 38),
-            Location = new Point(w - 170, 132),
-            Anchor = AnchorStyles.Top | AnchorStyles.Right
-        };
-        openFolderBtn.Click += (_, _) => OpenOutputFolder();
-        quick.Controls.Add(openFolderBtn);
-
-        content.Controls.Add(quick);
+        SyncWebcamPreviewState();
     }
 
     private Control BuildStatCard(string heading, string value, AppIconKind icon, Color accent, int leftMargin)
@@ -853,19 +867,13 @@ public sealed class MainForm : Form
 
         AddLabel(camCard, "Pilih 'Tanpa Bingkai' + matikan 'Tampilkan Bingkai Tepi' + aktifkan Green Screen agar hanya orangnya yang tampil.", 24, 424, leftW, 42, 8.5F, false, Muted);
 
-        // Right Column: Embedded Live Webcam + Green Screen Preview
+        // Right Column: Embedded Live Composite Preview (Screen + Webcam Green Screen + Cursor Highlight)
         int previewX = 24 + leftW + 24;
-        var previewLabel = AddLabel(camCard, "Pratinjau Kamera Langsung", previewX, 82, previewAreaW, 20, 8.8F, true, Muted);
+        var previewLabel = AddLabel(camCard, "Pratinjau Live (Layar + Webcam)", previewX, 82, previewAreaW, 20, 8.8F, true, Muted);
         previewLabel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
 
-        var previewPanel = new WebcamPreviewPanel
-        {
-            Location = new Point(previewX, 108),
-            Size = new Size(previewAreaW, previewAreaW),
-            Anchor = AnchorStyles.Top | AnchorStyles.Right
-        };
-        activeWebcamPreview = previewPanel;
-        camCard.Controls.Add(previewPanel);
+        var previewPanel = CreateAttachedLivePreview(camCard, previewX, 108, previewAreaW, 204);
+        previewPanel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
 
         var previewToggleBtn = new StudioButton
         {
@@ -874,7 +882,7 @@ public sealed class MainForm : Form
             FillColor = CardAlt,
             HoverColor = Color.FromArgb(40, 52, 74),
             ForeColor = MainText,
-            Location = new Point(previewX, 384),
+            Location = new Point(previewX, 326),
             Size = new Size(previewAreaW, 38),
             Anchor = AnchorStyles.Top | AnchorStyles.Right
         };
@@ -882,7 +890,7 @@ public sealed class MainForm : Form
         activePreviewToggleBtn = previewToggleBtn;
         camCard.Controls.Add(previewToggleBtn);
 
-        var previewHint = AddLabel(camCard, "Pratinjau otomatis dijeda saat Mulai Rekam agar kamera bebas dipakai overlay.", previewX, 430, previewAreaW, 44, 8F, false, Muted);
+        var previewHint = AddLabel(camCard, "Geser webcam langsung di kotak pratinjau untuk mengatur posisinya di atas layar utama sebelum merekam.", previewX, 374, previewAreaW, 56, 8F, false, Muted);
         previewHint.Anchor = AnchorStyles.Top | AnchorStyles.Right;
 
         UpdateMediaControlsState();
@@ -1208,6 +1216,53 @@ public sealed class MainForm : Form
         keyColorButton.Enabled = similaritySlider.Enabled = blendSlider.Enabled = gsOn;
     }
 
+    private LiveCompositePreviewPanel CreateAttachedLivePreview(Control parent, int x, int y, int width, int height)
+    {
+        var panel = new LiveCompositePreviewPanel
+        {
+            Location = new Point(x, y),
+            Size = new Size(width, height)
+        };
+        panel.WebcamLocationChanged += (screenPos, finished) =>
+        {
+            savedWebcamLocation = screenPos;
+            if (finished) SaveSettings();
+        };
+        activeLivePreview = panel;
+        parent.Controls.Add(panel);
+        return panel;
+    }
+
+    private void PushOptionsToLivePreview()
+    {
+        if (activeLivePreview == null) return;
+        Rectangle bounds = (monitorBox.SelectedItem as MonitorChoice)?.Bounds ?? SystemInformation.VirtualScreen;
+        var shape = (webcamShapeBox.SelectedItem as WebcamShapeChoice)?.Shape ?? WebcamShape.Frameless;
+        var corner = (webcamPosBox.SelectedItem as WebcamPositionChoice)?.Corner ?? WebcamCorner.BottomRight;
+        int camSize = (webcamSizeBox.SelectedItem as WebcamSizeChoice)?.Width ?? 280;
+        Point camPos = savedWebcamLocation ?? ComputeWebcamStartLocation(bounds, camSize, camSize, corner);
+        string fpsText = fpsBox.SelectedItem?.ToString() ?? "30 FPS";
+
+        activeLivePreview.SetSceneOptions(
+            bounds,
+            fpsText,
+            audioSwitch.Checked,
+            webcamSwitch.Checked,
+            camPos,
+            camSize,
+            shape,
+            webcamBorderSwitch.Checked,
+            greenScreenSwitch.Checked,
+            keyColor,
+            similaritySlider.Value / 100f,
+            blendSlider.Value / 100f,
+            highlightSwitch.Checked,
+            highlightColor,
+            opacitySlider.Value / 100f,
+            sizeSlider.Value
+        );
+    }
+
     private void UpdateWebcamLiveOptions()
     {
         var shape = (webcamShapeBox.SelectedItem as WebcamShapeChoice)?.Shape ?? WebcamShape.Frameless;
@@ -1215,52 +1270,55 @@ public sealed class MainForm : Form
         float blend = blendSlider.Value / 100f;
 
         webcamOverlay?.SetVisualOptions(shape, webcamBorderSwitch.Checked, greenScreenSwitch.Checked, keyColor, sim, blend);
-        activeWebcamPreview?.SetVisualOptions(shape, webcamBorderSwitch.Checked, greenScreenSwitch.Checked, keyColor, sim, blend);
+        PushOptionsToLivePreview();
     }
 
     private void SyncWebcamPreviewState()
     {
-        if (activeWebcamPreview == null) return;
-        UpdateWebcamLiveOptions();
+        if (activeLivePreview == null) return;
+        PushOptionsToLivePreview();
 
         bool isRecordingNow = recorder is { HasExited: false };
+        bool showOnPage = currentPage is "home" or "media";
         string? camDev = webcamBox.SelectedItem?.ToString();
         bool hasCam = !string.IsNullOrWhiteSpace(camDev) && !camDev.StartsWith("Tidak ada");
         string ffmpeg = Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe");
+        bool canCamStream = webcamSwitch.Checked && hasCam && File.Exists(ffmpeg) && camDev != null;
 
-        if (currentPage == "media" && !isRecordingNow && webcamSwitch.Checked && hasCam && File.Exists(ffmpeg) && camDev != null)
+        if (showOnPage && !isRecordingNow)
         {
-            activeWebcamPreview.StartStream(ffmpeg, camDev);
+            activeLivePreview.StartScreenPreview();
+            if (canCamStream && camDev != null)
+                activeLivePreview.StartCameraStream(ffmpeg, camDev);
+            else
+                activeLivePreview.StopCameraStream();
+
             if (activePreviewToggleBtn != null)
             {
-                activePreviewToggleBtn.Text = "Hentikan Pratinjau";
+                activePreviewToggleBtn.Text = "Jeda Pratinjau";
                 activePreviewToggleBtn.Enabled = true;
             }
         }
         else
         {
             string msg = isRecordingNow
-                ? "Kamera sedang aktif\ndi overlay rekaman."
-                : !webcamSwitch.Checked
-                    ? "Aktifkan Overlay Webcam\nuntuk melihat pratinjau."
-                    : !hasCam
-                        ? "Belum ada webcam\nyang terdeteksi."
-                        : "ffmpeg.exe belum ada\ndi folder aplikasi.";
-            activeWebcamPreview.StopStream(msg);
+                ? "Sedang merekam...\nLayar & overlay aktif."
+                : "Pratinjau dijeda.";
+            activeLivePreview.StopAll(msg);
             if (activePreviewToggleBtn != null)
             {
-                activePreviewToggleBtn.Text = "Mulai Pratinjau";
-                activePreviewToggleBtn.Enabled = !isRecordingNow && webcamSwitch.Checked && hasCam && File.Exists(ffmpeg);
+                activePreviewToggleBtn.Text = isRecordingNow ? "Sedang Merekam..." : "Mulai Pratinjau";
+                activePreviewToggleBtn.Enabled = !isRecordingNow;
             }
         }
     }
 
     private void ToggleWebcamPreviewManually()
     {
-        if (activeWebcamPreview == null) return;
-        if (activeWebcamPreview.IsStreaming)
+        if (activeLivePreview == null) return;
+        if (activeLivePreview.IsScreenPreviewActive)
         {
-            activeWebcamPreview.StopStream("Pratinjau dijeda.\nKlik Mulai untuk menguji.");
+            activeLivePreview.StopAll("Pratinjau dijeda.\nKlik Mulai untuk mengecek tampilan live.");
             if (activePreviewToggleBtn != null) activePreviewToggleBtn.Text = "Mulai Pratinjau";
         }
         else
@@ -1271,10 +1329,10 @@ public sealed class MainForm : Form
 
     private void StopWebcamPreview()
     {
-        if (activeWebcamPreview != null)
+        if (activeLivePreview != null)
         {
-            try { activeWebcamPreview.StopStream("Pratinjau dihentikan."); } catch { }
-            activeWebcamPreview = null;
+            try { activeLivePreview.StopAll("Pratinjau dihentikan."); } catch { }
+            activeLivePreview = null;
         }
         activePreviewToggleBtn = null;
     }
@@ -1316,6 +1374,7 @@ public sealed class MainForm : Form
             activeCursorPreview.HighlightEnabled = highlightSwitch.Checked;
             activeCursorPreview.Invalidate();
         }
+        PushOptionsToLivePreview();
     }
 
     private void ChooseHighlightColor()
@@ -1585,10 +1644,10 @@ public sealed class MainForm : Form
 
         try
         {
-            // Release embedded preview webcam stream first so DirectShow frees the camera for WebcamOverlay
-            if (activeWebcamPreview is { IsStreaming: true })
+            // Release preview screen timer + webcam stream first so DirectShow frees the camera for WebcamOverlay
+            if (activeLivePreview != null)
             {
-                activeWebcamPreview.StopStream("Kamera sedang aktif\ndi overlay rekaman.");
+                activeLivePreview.StopAll("Sedang merekam...\nLayar & overlay aktif.");
                 if (activePreviewToggleBtn != null)
                 {
                     activePreviewToggleBtn.Text = "Sedang Merekam...";
@@ -1824,7 +1883,7 @@ public sealed class MainForm : Form
             statusBadge.IsPulsing = false;
         }
 
-        if (currentPage == "media")
+        if (currentPage is "home" or "media")
             SyncWebcamPreviewState();
     }
 
@@ -2783,62 +2842,154 @@ internal static class WebcamFrameProcessor
     }
 }
 
-internal sealed class WebcamPreviewPanel : RoundedCard
+internal sealed class LiveCompositePreviewPanel : RoundedCard
 {
-    private const int PreviewSize = 240;
+    private const int CamFrameSize = 240;
     private readonly object frameLock = new();
+    private readonly System.Windows.Forms.Timer screenTimer = new() { Interval = 110 };
+
     private CancellationTokenSource? cts;
     private Process? camProcess;
     private byte[]? latestBgrFrame;
+    private Bitmap? latestScreenBmp;
     private string? activeDevice;
-    private string statusMessage = "Memuat pratinjau kamera...";
+    private string statusMessage = "Memuat pratinjau live...";
+    private bool isScreenActive;
 
+    // Scene state mirrored from MainForm settings
+    private Rectangle monitorBounds = SystemInformation.VirtualScreen;
+    private string fpsLabel = "30 FPS";
+    private bool audioEnabled;
+    private bool webcamEnabled;
+    private Point webcamScreenPos;
+    private int webcamSizePx = 280;
     private WebcamShape currentShape = WebcamShape.Frameless;
     private bool showBorder;
     private bool greenScreen;
     private Color keyColor = Color.FromArgb(0, 177, 64);
     private float similarity = 0.18f;
     private float blend = 0.08f;
+    private bool highlightEnabled = true;
+    private Color highlightColor = Color.FromArgb(255, 205, 55);
+    private float highlightOpacity = 0.65f;
+    private int highlightSizePx = 90;
 
-    public bool IsStreaming => camProcess is { HasExited: false } && cts is { IsCancellationRequested: false };
+    // Dragging webcam inside the composite preview
+    private Rectangle lastScreenRect = Rectangle.Empty;
+    private Rectangle lastWebcamRect = Rectangle.Empty;
+    private bool draggingWebcam;
+    private Point dragOffset;
 
-    public WebcamPreviewPanel()
+    public bool IsScreenPreviewActive => isScreenActive;
+    public event Action<Point, bool>? WebcamLocationChanged;
+
+    public LiveCompositePreviewPanel()
     {
         FillColor = Color.FromArgb(14, 19, 28);
         BorderColor = Color.FromArgb(39, 51, 72);
         CornerRadius = 12;
         DoubleBuffered = true;
+        screenTimer.Tick += (_, _) => CaptureScreenFrame();
     }
 
-    public void SetVisualOptions(WebcamShape shape, bool border, bool chromaEnabled, Color chromaColor, float sim, float smooth)
+    public void SetSceneOptions(
+        Rectangle bounds,
+        string fps,
+        bool audioOn,
+        bool camOn,
+        Point camPos,
+        int camSize,
+        WebcamShape shape,
+        bool border,
+        bool chromaEnabled,
+        Color chromaColor,
+        float sim,
+        float smooth,
+        bool cursorOn,
+        Color cursorColor,
+        float cursorAlpha,
+        int cursorSize)
     {
+        monitorBounds = bounds.Width > 0 && bounds.Height > 0 ? bounds : SystemInformation.VirtualScreen;
+        fpsLabel = fps;
+        audioEnabled = audioOn;
+        webcamEnabled = camOn;
+        webcamScreenPos = camPos;
+        webcamSizePx = camSize;
         currentShape = shape;
         showBorder = border;
         greenScreen = chromaEnabled;
         keyColor = chromaColor;
         similarity = Math.Clamp(sim, 0.02f, 0.6f);
         blend = Math.Clamp(smooth, 0f, 0.4f);
+        highlightEnabled = cursorOn;
+        highlightColor = cursorColor;
+        highlightOpacity = Math.Clamp(cursorAlpha, 0.1f, 1f);
+        highlightSizePx = cursorSize;
         Invalidate();
     }
 
-    public void StartStream(string ffmpegPath, string deviceName)
+    public void StartScreenPreview()
     {
-        if (IsStreaming && string.Equals(activeDevice, deviceName, StringComparison.OrdinalIgnoreCase))
+        isScreenActive = true;
+        CaptureScreenFrame();
+        if (!screenTimer.Enabled) screenTimer.Start();
+        Invalidate();
+    }
+
+    private void CaptureScreenFrame()
+    {
+        if (!isScreenActive || IsDisposed || Width < 20 || Height < 20) return;
+        try
+        {
+            Rectangle b = monitorBounds;
+            if (b.Width <= 0 || b.Height <= 0) return;
+
+            int targetW = Math.Clamp(b.Width, 320, 720);
+            int targetH = Math.Max(180, (int)Math.Round(targetW * (b.Height / (double)b.Width)));
+
+            using var raw = new Bitmap(b.Width, b.Height, PixelFormat.Format24bppRgb);
+            using (var gr = Graphics.FromImage(raw))
+            {
+                gr.CopyFromScreen(b.X, b.Y, 0, 0, b.Size, CopyPixelOperation.SourceCopy);
+            }
+
+            var scaled = new Bitmap(targetW, targetH, PixelFormat.Format24bppRgb);
+            using (var gs = Graphics.FromImage(scaled))
+            {
+                gs.InterpolationMode = InterpolationMode.Bilinear;
+                gs.DrawImage(raw, 0, 0, targetW, targetH);
+            }
+
+            Bitmap? old;
+            lock (frameLock)
+            {
+                old = latestScreenBmp;
+                latestScreenBmp = scaled;
+            }
+            old?.Dispose();
+            Invalidate();
+        }
+        catch { /* Keep last frame if screen capture is temporarily blocked */ }
+    }
+
+    public void StartCameraStream(string ffmpegPath, string deviceName)
+    {
+        bool alreadyRunning = camProcess is { HasExited: false } && cts is { IsCancellationRequested: false };
+        if (alreadyRunning && string.Equals(activeDevice, deviceName, StringComparison.OrdinalIgnoreCase))
             return;
 
-        StopStream("Memuat kamera...");
+        StopCameraStream();
         activeDevice = deviceName;
         var localCts = new CancellationTokenSource();
         cts = localCts;
-        Invalidate();
 
         _ = Task.Run(() =>
         {
-            Process? proc = null;
             try
             {
-                string vf = $"hflip,scale={PreviewSize}:{PreviewSize}:force_original_aspect_ratio=increase,crop={PreviewSize}:{PreviewSize}";
-                proc = new Process
+                string vf = $"hflip,scale={CamFrameSize}:{CamFrameSize}:force_original_aspect_ratio=increase,crop={CamFrameSize}:{CamFrameSize}";
+                var proc = new Process
                 {
                     StartInfo = new ProcessStartInfo
                     {
@@ -2854,9 +3005,8 @@ internal sealed class WebcamPreviewPanel : RoundedCard
                 camProcess = proc;
 
                 var stream = proc.StandardOutput.BaseStream;
-                int frameBytes = PreviewSize * PreviewSize * 3;
+                int frameBytes = CamFrameSize * CamFrameSize * 3;
                 byte[] buffer = new byte[frameBytes];
-                bool gotAnyFrame = false;
 
                 while (!localCts.IsCancellationRequested && !proc.HasExited)
                 {
@@ -2869,7 +3019,6 @@ internal sealed class WebcamPreviewPanel : RoundedCard
                     }
                     if (read < frameBytes) break;
 
-                    gotAnyFrame = true;
                     var copy = new byte[frameBytes];
                     Buffer.BlockCopy(buffer, 0, copy, 0, frameBytes);
                     lock (frameLock)
@@ -2880,29 +3029,14 @@ internal sealed class WebcamPreviewPanel : RoundedCard
                     if (!IsDisposed && IsHandleCreated)
                         BeginInvoke(new Action(Invalidate));
                 }
-
-                if (!gotAnyFrame && !localCts.IsCancellationRequested && !IsDisposed && IsHandleCreated)
-                {
-                    statusMessage = "Kamera sedang dipakai\natau gagal dibuka.";
-                    BeginInvoke(new Action(Invalidate));
-                }
             }
-            catch
-            {
-                if (!localCts.IsCancellationRequested && !IsDisposed && IsHandleCreated)
-                {
-                    statusMessage = "Gagal membuka kamera.";
-                    BeginInvoke(new Action(Invalidate));
-                }
-            }
+            catch { /* Gracefully ignore camera busy/disconnect */ }
         }, localCts.Token);
     }
 
-    public void StopStream(string message)
+    public void StopCameraStream()
     {
-        statusMessage = message;
         activeDevice = null;
-
         var oldCts = cts;
         cts = null;
         try { oldCts?.Cancel(); } catch { }
@@ -2931,71 +3065,220 @@ internal sealed class WebcamPreviewPanel : RoundedCard
         if (!IsDisposed) Invalidate();
     }
 
+    public void StopAll(string message)
+    {
+        isScreenActive = false;
+        statusMessage = message;
+        screenTimer.Stop();
+        StopCameraStream();
+
+        Bitmap? old;
+        lock (frameLock)
+        {
+            old = latestScreenBmp;
+            latestScreenBmp = null;
+        }
+        old?.Dispose();
+        if (!IsDisposed) Invalidate();
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left && isScreenActive && webcamEnabled && lastWebcamRect.Contains(e.Location))
+        {
+            draggingWebcam = true;
+            dragOffset = new Point(e.X - lastWebcamRect.X, e.Y - lastWebcamRect.Y);
+            Cursor = Cursors.SizeAll;
+        }
+        base.OnMouseDown(e);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        if (draggingWebcam && lastScreenRect.Width > 0 && lastScreenRect.Height > 0)
+        {
+            int maxX = Math.Max(lastScreenRect.X, lastScreenRect.Right - lastWebcamRect.Width);
+            int maxY = Math.Max(lastScreenRect.Y, lastScreenRect.Bottom - lastWebcamRect.Height);
+            int newX = Math.Clamp(e.X - dragOffset.X, lastScreenRect.X, maxX);
+            int newY = Math.Clamp(e.Y - dragOffset.Y, lastScreenRect.Y, maxY);
+
+            double nx = (newX - lastScreenRect.X) / (double)lastScreenRect.Width;
+            double ny = (newY - lastScreenRect.Y) / (double)lastScreenRect.Height;
+            webcamScreenPos = new Point(
+                monitorBounds.X + (int)Math.Round(nx * monitorBounds.Width),
+                monitorBounds.Y + (int)Math.Round(ny * monitorBounds.Height)
+            );
+            WebcamLocationChanged?.Invoke(webcamScreenPos, false);
+            Invalidate();
+        }
+        else if (isScreenActive && webcamEnabled && lastWebcamRect.Contains(e.Location))
+        {
+            Cursor = Cursors.SizeAll;
+        }
+        else
+        {
+            Cursor = Cursors.Default;
+        }
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        if (draggingWebcam)
+        {
+            draggingWebcam = false;
+            WebcamLocationChanged?.Invoke(webcamScreenPos, true);
+        }
+        base.OnMouseUp(e);
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
 
-        // Subtle dark checkerboard behind preview so transparent Green Screen cut-out is obvious
         using var clipPath = CreateRoundedPath(new RectangleF(1, 1, Width - 2, Height - 2), CornerRadius);
         var state = e.Graphics.Save();
         e.Graphics.SetClip(clipPath);
+        e.Graphics.Clear(Color.FromArgb(10, 14, 22));
 
-        const int cell = 16;
-        using var darkA = new SolidBrush(Color.FromArgb(14, 19, 28));
-        using var darkB = new SolidBrush(Color.FromArgb(22, 30, 44));
-        for (int y = 0; y < Height; y += cell)
+        if (!isScreenActive)
         {
-            for (int x = 0; x < Width; x += cell)
+            TextRenderer.DrawText(e.Graphics, statusMessage, new Font("Segoe UI", 9.2F, FontStyle.Bold),
+                new Rectangle(16, 16, Width - 32, Height - 32), Color.FromArgb(142, 158, 181),
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            e.Graphics.Restore(state);
+            return;
+        }
+
+        // Fit selected monitor aspect ratio cleanly inside preview panel
+        double aspect = monitorBounds.Height > 0 ? monitorBounds.Width / (double)monitorBounds.Height : 16.0 / 9.0;
+        int availW = Math.Max(40, Width - 16);
+        int availH = Math.Max(40, Height - 16);
+        int drawW = availW;
+        int drawH = (int)Math.Round(drawW / aspect);
+        if (drawH > availH)
+        {
+            drawH = availH;
+            drawW = (int)Math.Round(drawH * aspect);
+        }
+        int sx = (Width - drawW) / 2;
+        int sy = (Height - drawH) / 2;
+        lastScreenRect = new Rectangle(sx, sy, drawW, drawH);
+
+        Bitmap? screenCopy;
+        byte[]? bgrCopy;
+        lock (frameLock)
+        {
+            screenCopy = latestScreenBmp;
+            bgrCopy = latestBgrFrame;
+        }
+
+        // 1. Real captured monitor background
+        if (screenCopy != null)
+        {
+            e.Graphics.DrawImage(screenCopy, lastScreenRect);
+        }
+        else
+        {
+            using var screenBg = new SolidBrush(Color.FromArgb(18, 25, 38));
+            e.Graphics.FillRectangle(screenBg, lastScreenRect);
+        }
+
+        // 2. Live Mouse Cursor Highlight ring at scaled cursor position
+        if (highlightEnabled)
+        {
+            Point cur = Cursor.Position;
+            if (monitorBounds.Contains(cur))
             {
-                bool alt = ((x / cell) + (y / cell)) % 2 == 0;
-                e.Graphics.FillRectangle(alt ? darkA : darkB, x, y, cell, cell);
+                double cx = (cur.X - monitorBounds.X) / (double)Math.Max(1, monitorBounds.Width);
+                double cy = (cur.Y - monitorBounds.Y) / (double)Math.Max(1, monitorBounds.Height);
+                float px = sx + (float)(cx * drawW);
+                float py = sy + (float)(cy * drawH);
+                float diam = Math.Max(12f, highlightSizePx * (drawW / (float)Math.Max(1, monitorBounds.Width)));
+                using var fill = new SolidBrush(Color.FromArgb((int)(56 * highlightOpacity), highlightColor));
+                using var pen = new Pen(Color.FromArgb((int)(255 * highlightOpacity), highlightColor), 1.8f);
+                e.Graphics.FillEllipse(fill, px - diam / 2f, py - diam / 2f, diam, diam);
+                e.Graphics.DrawEllipse(pen, px - diam / 2f, py - diam / 2f, diam, diam);
             }
         }
 
-        byte[]? bgr;
-        lock (frameLock)
+        // 3. Live Webcam Overlay (with active Shape, Border & Green Screen Chroma Key)
+        if (webcamEnabled)
         {
-            bgr = latestBgrFrame;
-        }
+            float scaleX = drawW / (float)Math.Max(1, monitorBounds.Width);
+            int camDrawSize = Math.Clamp((int)Math.Round(webcamSizePx * scaleX), 42, Math.Min(drawW, drawH));
+            double rx = (webcamScreenPos.X - monitorBounds.X) / (double)Math.Max(1, monitorBounds.Width);
+            double ry = (webcamScreenPos.Y - monitorBounds.Y) / (double)Math.Max(1, monitorBounds.Height);
+            int camX = Math.Clamp(sx + (int)Math.Round(rx * drawW), sx, Math.Max(sx, sx + drawW - camDrawSize));
+            int camY = Math.Clamp(sy + (int)Math.Round(ry * drawH), sy, Math.Max(sy, sy + drawH - camDrawSize));
+            lastWebcamRect = new Rectangle(camX, camY, camDrawSize, camDrawSize);
 
-        if (bgr != null)
-        {
-            using var bmp = new Bitmap(PreviewSize, PreviewSize, PixelFormat.Format32bppPArgb);
-            WebcamFrameProcessor.FillProcessedArgbBitmap(
-                bmp, bgr, PreviewSize, currentShape, greenScreen, keyColor, similarity, blend);
-
-            int pad = 10;
-            int drawSize = Math.Max(40, Math.Min(Width, Height) - pad * 2);
-            int dx = (Width - drawSize) / 2;
-            int dy = (Height - drawSize) / 2;
-            e.Graphics.DrawImage(bmp, new Rectangle(dx, dy, drawSize, drawSize));
+            if (bgrCopy != null)
+            {
+                using var bmp = new Bitmap(CamFrameSize, CamFrameSize, PixelFormat.Format32bppPArgb);
+                WebcamFrameProcessor.FillProcessedArgbBitmap(
+                    bmp, bgrCopy, CamFrameSize, currentShape, greenScreen, keyColor, similarity, blend);
+                e.Graphics.DrawImage(bmp, lastWebcamRect);
+            }
+            else
+            {
+                using var phBrush = new SolidBrush(Color.FromArgb(165, 22, 30, 44));
+                if (currentShape == WebcamShape.Circle)
+                    e.Graphics.FillEllipse(phBrush, lastWebcamRect);
+                else
+                {
+                    using var phPath = CreateRoundedPath(lastWebcamRect, 10f);
+                    e.Graphics.FillPath(phBrush, phPath);
+                }
+                TextRenderer.DrawText(e.Graphics, "CAM", new Font("Segoe UI", 7.2F, FontStyle.Bold),
+                    lastWebcamRect, Color.FromArgb(200, 215, 235),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            }
 
             if (showBorder && currentShape != WebcamShape.Frameless)
             {
-                using var borderPen = new Pen(Color.FromArgb(59, 130, 246), 3f);
+                using var borderPen = new Pen(Color.FromArgb(59, 130, 246), 2.2f);
                 if (currentShape == WebcamShape.Circle)
-                    e.Graphics.DrawEllipse(borderPen, dx + 1, dy + 1, drawSize - 2, drawSize - 2);
+                    e.Graphics.DrawEllipse(borderPen, lastWebcamRect);
                 else
                 {
-                    using var rounded = CreateRoundedPath(new RectangleF(dx + 1, dy + 1, drawSize - 2, drawSize - 2), 14f);
+                    using var rounded = CreateRoundedPath(lastWebcamRect, 10f);
                     e.Graphics.DrawPath(borderPen, rounded);
                 }
             }
         }
         else
         {
-            TextRenderer.DrawText(e.Graphics, statusMessage, new Font("Segoe UI", 8.8F, FontStyle.Bold),
-                new Rectangle(12, 12, Width - 24, Height - 24), Color.FromArgb(142, 158, 181),
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            lastWebcamRect = Rectangle.Empty;
         }
+
+        // 4. Minimal HUD badge summarizing active capture settings
+        string gsTag = webcamEnabled && greenScreen ? " · GS" : "";
+        string audioTag = audioEnabled ? " · MIC" : " · MUTE";
+        string hud = $"LIVE {monitorBounds.Width}×{monitorBounds.Height} · {fpsLabel}{audioTag}{gsTag}";
+        var hudFont = new Font("Segoe UI", 7.2F, FontStyle.Bold);
+        Size hudSize = TextRenderer.MeasureText(hud, hudFont, new Size(drawW, 24), TextFormatFlags.NoPrefix);
+        var hudRect = new Rectangle(sx + 8, sy + 8, hudSize.Width + 20, 22);
+        using (var hudBg = new SolidBrush(Color.FromArgb(190, 11, 15, 23)))
+        using (var hudPath = CreateRoundedPath(hudRect, 6f))
+            e.Graphics.FillPath(hudBg, hudPath);
+        using (var dot = new SolidBrush(Color.FromArgb(16, 185, 129)))
+            e.Graphics.FillEllipse(dot, hudRect.X + 7, hudRect.Y + 7, 7, 7);
+        TextRenderer.DrawText(e.Graphics, hud, hudFont,
+            new Rectangle(hudRect.X + 16, hudRect.Y, hudRect.Width - 18, hudRect.Height),
+            Color.FromArgb(238, 243, 250), TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix);
 
         e.Graphics.Restore(state);
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) StopStream("");
+        if (disposing)
+        {
+            StopAll("");
+            screenTimer.Dispose();
+        }
         base.Dispose(disposing);
     }
 }
