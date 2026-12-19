@@ -160,6 +160,24 @@ public sealed class MainForm : Form
     {
         try
         {
+            string icoPath = Path.Combine(AppContext.BaseDirectory, "assets", "app.ico");
+            if (File.Exists(icoPath))
+            {
+                Icon = new Icon(icoPath);
+                return;
+            }
+
+            string exePath = Application.ExecutablePath;
+            if (!string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath))
+            {
+                var assocIcon = Icon.ExtractAssociatedIcon(exePath);
+                if (assocIcon != null)
+                {
+                    Icon = assocIcon;
+                    return;
+                }
+            }
+
             using var bmp = AppIcons.RenderAppLogoBitmap(64);
             runtimeIconHandle = bmp.GetHicon();
             Icon = Icon.FromHandle(runtimeIconHandle);
