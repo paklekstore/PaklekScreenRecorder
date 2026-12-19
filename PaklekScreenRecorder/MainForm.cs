@@ -4,6 +4,7 @@ using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -98,6 +99,13 @@ public sealed class MainForm : Form
     private Color keyColor = Color.FromArgb(0, 177, 64);
     private string currentPage = "home";
     private IntPtr runtimeIconHandle = IntPtr.Zero;
+    private bool isLoadingSettings;
+    private RecorderSettings settings = new();
+    private static readonly string SettingsFilePath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "PaklekScreenRecorder",
+        "settings.json"
+    );
 
     public MainForm()
     {
@@ -110,10 +118,13 @@ public sealed class MainForm : Form
         Font = new Font("Segoe UI", 9.5F);
         DoubleBuffered = true;
 
+        settings = LoadSettingsFromDisk();
+
         ApplyWindowIcon();
         InitializePersistentControls();
         BuildShell();
         RefreshMonitorList();
+        ApplyLoadedSettingsToControls();
         _ = RefreshMediaDevicesAsync();
         ShowPage("home");
 
@@ -126,6 +137,7 @@ public sealed class MainForm : Form
             StopCursorOverlay();
             StopWebcamOverlay();
             if (recorder is { HasExited: false }) StopRecording();
+            SaveSettings();
             if (runtimeIconHandle != IntPtr.Zero) DestroyIcon(runtimeIconHandle);
         };
     }
@@ -156,21 +168,36 @@ public sealed class MainForm : Form
     {
         // Monitor & FPS dropdowns
         monitorBox.Font = new Font("Segoe UI", 9.5F);
-        monitorBox.SelectedIndexChanged += (_, _) => UpdateMonitorInfoLabel();
+        monitorBox.SelectedIndexChanged += (_, _) =>
+        {
+            UpdateMonitorInfoLabel();
+            SaveSettings();
+        };
 
         fpsBox.Font = new Font("Segoe UI", 9.5F);
         fpsBox.Items.AddRange(new object[] { "15 FPS", "24 FPS", "30 FPS", "60 FPS" });
         fpsBox.SelectedItem = "30 FPS";
+        fpsBox.SelectedIndexChanged += (_, _) => SaveSettings();
 
         // Audio Input controls
         audioSwitch.Checked = false;
-        audioSwitch.CheckedChanged += (_, _) => UpdateMediaControlsState();
+        audioSwitch.CheckedChanged += (_, _) =>
+        {
+            UpdateMediaControlsState();
+            SaveSettings();
+        };
         audioBox.Font = new Font("Segoe UI", 9.5F);
+        audioBox.SelectedIndexChanged += (_, _) => SaveSettings();
 
         // Webcam Source & Draggable Overlay controls
         webcamSwitch.Checked = false;
-        webcamSwitch.CheckedChanged += (_, _) => UpdateMediaControlsState();
+        webcamSwitch.CheckedChanged += (_, _) =>
+        {
+            UpdateMediaControlsState();
+            SaveSettings();
+        };
         webcamBox.Font = new Font("Segoe UI", 9.5F);
+        webcamBox.SelectedIndexChanged += (_, _) => SaveSettings();
 
         webcamShapeBox.Font = new Font("Segoe UI", 9.5F);
         webcamShapeBox.Items.AddRange(new object[]
@@ -180,7 +207,11 @@ public sealed class MainForm : Form
             new WebcamShapeChoice("Bulat (Lingkaran)", WebcamShape.Circle)
         });
         webcamShapeBox.SelectedIndex = 0;
-        webcamShapeBox.SelectedIndexChanged += (_, _) => UpdateWebcamLiveOptions();
+        webcamShapeBox.SelectedIndexChanged += (_, _) =>
+        {
+            UpdateWebcamLiveOptions();
+            SaveSettings();
+        };
 
         webcamPosBox.Font = new Font("Segoe UI", 9.5F);
         webcamPosBox.Items.AddRange(new object[]
@@ -193,12 +224,15 @@ public sealed class MainForm : Form
         webcamPosBox.SelectedIndex = 0;
         webcamPosBox.SelectedIndexChanged += (_, _) =>
         {
+            if (isLoadingSettings) return;
             savedWebcamLocation = null;
             if (webcamOverlay != null && monitorBox.SelectedItem is MonitorChoice m)
             {
                 var corner = (webcamPosBox.SelectedItem as WebcamPositionChoice)?.Corner ?? WebcamCorner.BottomRight;
                 webcamOverlay.Location = ComputeWebcamStartLocation(m.Bounds, webcamOverlay.Width, webcamOverlay.Height, corner);
+                savedWebcamLocation = webcamOverlay.Location;
             }
+            SaveSettings();
         };
 
         webcamSizeBox.Font = new Font("Segoe UI", 9.5F);
@@ -209,9 +243,14 @@ public sealed class MainForm : Form
             new WebcamSizeChoice("Besar (360 px)", 360)
         });
         webcamSizeBox.SelectedIndex = 1;
+        webcamSizeBox.SelectedIndexChanged += (_, _) => SaveSettings();
 
         webcamBorderSwitch.Checked = false;
-        webcamBorderSwitch.CheckedChanged += (_, _) => UpdateWebcamLiveOptions();
+        webcamBorderSwitch.CheckedChanged += (_, _) =>
+        {
+            UpdateWebcamLiveOptions();
+            SaveSettings();
+        };
 
         // Green Screen (Chroma Key) controls
         greenScreenSwitch.Checked = false;
@@ -219,6 +258,7 @@ public sealed class MainForm : Form
         {
             UpdateMediaControlsState();
             UpdateWebcamLiveOptions();
+            SaveSettings();
         };
 
         similaritySlider.Minimum = 5;
@@ -228,6 +268,7 @@ public sealed class MainForm : Form
         {
             similarityValue.Text = $"{similaritySlider.Value}%";
             UpdateWebcamLiveOptions();
+            SaveSettings();
         };
 
         blendSlider.Minimum = 0;
@@ -237,6 +278,7 @@ public sealed class MainForm : Form
         {
             blendValue.Text = $"{blendSlider.Value}%";
             UpdateWebcamLiveOptions();
+            SaveSettings();
         };
 
         similarityValue.Text = $"{similaritySlider.Value}%";
@@ -249,10 +291,7 @@ public sealed class MainForm : Form
         mediaStatusLabel.Font = new Font("Segoe UI", 8.5F);
 
         // Output folder
-        folderBox.Text = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),
-            "Paklek Recordings"
-        );
+        folderBox.Text = GetDefaultOutputFolder();
         folderBox.ReadOnly = true;
         folderBox.BackColor = CardAlt;
         folderBox.ForeColor = MainText;
@@ -265,6 +304,7 @@ public sealed class MainForm : Form
         {
             UpdateHighlightControls();
             UpdateOverlaySettings();
+            SaveSettings();
         };
 
         opacitySlider.Minimum = 10;
@@ -274,6 +314,7 @@ public sealed class MainForm : Form
         {
             opacityValue.Text = $"{opacitySlider.Value}%";
             UpdateOverlaySettings();
+            SaveSettings();
         };
 
         sizeSlider.Minimum = 30;
@@ -283,6 +324,7 @@ public sealed class MainForm : Form
         {
             sizeValue.Text = $"{sizeSlider.Value} px";
             UpdateOverlaySettings();
+            SaveSettings();
         };
 
         opacityValue.Text = $"{opacitySlider.Value}%";
@@ -915,7 +957,31 @@ public sealed class MainForm : Form
         openExplorer.Click += (_, _) => OpenOutputFolder();
         card.Controls.Add(openExplorer);
 
+        var configCard = MakeCard(
+            "Penyimpanan Pengaturan Otomatis",
+            "Semua pilihan monitor, FPS, audio, webcam, green screen, posisi overlay, dan mouse tersimpan otomatis.",
+            266,
+            156
+        );
+        var pathInfo = AddLabel(configCard, $"File konfigurasi: {SettingsFilePath}", 24, 82, configCard.Width - 220, 22, 8.6F, false, Green);
+        pathInfo.AutoEllipsis = true;
+        pathInfo.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+
+        var resetBtn = new StudioButton
+        {
+            Text = "Reset Default",
+            IconKind = AppIconKind.Refresh,
+            FillColor = CardAlt,
+            HoverColor = Color.FromArgb(40, 52, 74),
+            ForeColor = MainText,
+            Location = new Point(24, 108),
+            Size = new Size(162, 36)
+        };
+        resetBtn.Click += (_, _) => ResetSettingsToDefault();
+        configCard.Controls.Add(resetBtn);
+
         content.Controls.Add(card);
+        content.Controls.Add(configCard);
     }
 
     private Label AddLabel(Control parent, string text, int x, int y, int width, int height,
@@ -936,16 +1002,34 @@ public sealed class MainForm : Form
 
     private void RefreshMonitorList()
     {
+        bool prevLoading = isLoadingSettings;
+        isLoadingSettings = true;
         monitorBox.Items.Clear();
-        monitorBox.Items.Add(new MonitorChoice("Semua layar (Virtual Desktop)", SystemInformation.VirtualScreen));
+        monitorBox.Items.Add(new MonitorChoice("Semua layar (Virtual Desktop)", SystemInformation.VirtualScreen, "__VIRTUAL__"));
         foreach (var screen in Screen.AllScreens)
         {
             string primary = screen.Primary ? " — Layar Utama" : "";
             monitorBox.Items.Add(new MonitorChoice(
                 $"{screen.DeviceName}{primary}  |  {screen.Bounds.Width} × {screen.Bounds.Height}",
-                screen.Bounds));
+                screen.Bounds,
+                screen.DeviceName));
         }
-        monitorBox.SelectedIndex = 0;
+
+        int targetIndex = 0;
+        if (!string.IsNullOrWhiteSpace(settings.MonitorDeviceName))
+        {
+            for (int i = 0; i < monitorBox.Items.Count; i++)
+            {
+                if (monitorBox.Items[i] is MonitorChoice mc &&
+                    string.Equals(mc.DeviceId, settings.MonitorDeviceName, StringComparison.OrdinalIgnoreCase))
+                {
+                    targetIndex = i;
+                    break;
+                }
+            }
+        }
+        monitorBox.SelectedIndex = targetIndex;
+        isLoadingSettings = prevLoading;
         UpdateMonitorInfoLabel();
     }
 
@@ -954,12 +1038,15 @@ public sealed class MainForm : Form
         string ffmpeg = Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe");
         if (!File.Exists(ffmpeg))
         {
+            bool prev = isLoadingSettings;
+            isLoadingSettings = true;
             audioBox.Items.Clear();
             webcamBox.Items.Clear();
             audioBox.Items.Add("Tidak ada perangkat (ffmpeg.exe belum ditemukan)");
             webcamBox.Items.Add("Tidak ada kamera (ffmpeg.exe belum ditemukan)");
             audioBox.SelectedIndex = 0;
             webcamBox.SelectedIndex = 0;
+            isLoadingSettings = prev;
             mediaStatusLabel.Text = "Letakkan ffmpeg.exe di folder aplikasi untuk mendeteksi mikrofon & webcam.";
             mediaStatusLabel.ForeColor = Amber;
             return;
@@ -971,23 +1058,42 @@ public sealed class MainForm : Form
         var (audioDevices, videoDevices) = await Task.Run(() => QueryDirectShowDevices(ffmpeg));
         if (IsDisposed) return;
 
+        bool prevLoading = isLoadingSettings;
+        isLoadingSettings = true;
+
         audioBox.Items.Clear();
         if (audioDevices.Count == 0)
             audioBox.Items.Add("Tidak ada mikrofon terdeteksi");
         else
             foreach (var d in audioDevices) audioBox.Items.Add(d);
-        audioBox.SelectedIndex = 0;
+        audioBox.SelectedIndex = FindComboIndexByText(audioBox, settings.AudioDeviceName);
 
         webcamBox.Items.Clear();
         if (videoDevices.Count == 0)
             webcamBox.Items.Add("Tidak ada webcam terdeteksi");
         else
             foreach (var d in videoDevices) webcamBox.Items.Add(d);
-        webcamBox.SelectedIndex = 0;
+        webcamBox.SelectedIndex = FindComboIndexByText(webcamBox, settings.WebcamDeviceName);
+
+        isLoadingSettings = prevLoading;
 
         mediaStatusLabel.Text = $"Terdeteksi {audioDevices.Count} input audio dan {videoDevices.Count} sumber webcam.";
         mediaStatusLabel.ForeColor = Green;
         UpdateMediaControlsState();
+    }
+
+    private static int FindComboIndexByText(ComboBox combo, string? target)
+    {
+        if (combo.Items.Count == 0) return -1;
+        if (!string.IsNullOrWhiteSpace(target))
+        {
+            for (int i = 0; i < combo.Items.Count; i++)
+            {
+                if (string.Equals(combo.Items[i]?.ToString(), target, StringComparison.OrdinalIgnoreCase))
+                    return i;
+            }
+        }
+        return 0;
     }
 
     private static (List<string> Audio, List<string> Video) QueryDirectShowDevices(string ffmpegPath)
@@ -1073,6 +1179,7 @@ public sealed class MainForm : Form
             keyColorButton.HoverColor = keyColor;
             keyColorButton.ForeColor = keyColor.GetBrightness() > 0.55 ? Color.Black : Color.White;
             UpdateWebcamLiveOptions();
+            SaveSettings();
         }
     }
 
@@ -1111,6 +1218,7 @@ public sealed class MainForm : Form
             colorButton.HoverColor = highlightColor;
             colorButton.ForeColor = highlightColor.GetBrightness() > 0.55 ? Color.Black : Color.White;
             UpdateOverlaySettings();
+            SaveSettings();
         }
     }
 
@@ -1118,7 +1226,181 @@ public sealed class MainForm : Form
     {
         using var dialog = new FolderBrowserDialog { Description = "Pilih folder hasil rekaman" };
         if (dialog.ShowDialog(this) == DialogResult.OK)
+        {
             folderBox.Text = dialog.SelectedPath;
+            SaveSettings();
+        }
+    }
+
+    private static string GetDefaultOutputFolder() =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "Paklek Recordings");
+
+    private static RecorderSettings LoadSettingsFromDisk()
+    {
+        try
+        {
+            if (File.Exists(SettingsFilePath))
+            {
+                string json = File.ReadAllText(SettingsFilePath);
+                var loaded = JsonSerializer.Deserialize<RecorderSettings>(json);
+                if (loaded != null) return loaded;
+            }
+        }
+        catch { /* Fallback cleanly to defaults if JSON is corrupted */ }
+        return new RecorderSettings();
+    }
+
+    private void ApplyLoadedSettingsToControls()
+    {
+        isLoadingSettings = true;
+        try
+        {
+            // Screen & FPS
+            if (!string.IsNullOrWhiteSpace(settings.Fps) && fpsBox.Items.Contains(settings.Fps))
+                fpsBox.SelectedItem = settings.Fps;
+
+            // Audio & Webcam switches
+            audioSwitch.Checked = settings.AudioEnabled;
+            webcamSwitch.Checked = settings.WebcamEnabled;
+
+            // Webcam shape
+            if (Enum.TryParse<WebcamShape>(settings.WebcamShape, true, out var parsedShape))
+            {
+                for (int i = 0; i < webcamShapeBox.Items.Count; i++)
+                {
+                    if (webcamShapeBox.Items[i] is WebcamShapeChoice sc && sc.Shape == parsedShape)
+                    {
+                        webcamShapeBox.SelectedIndex = i;
+                        break;
+                    }
+                }
+            }
+
+            // Webcam corner
+            if (Enum.TryParse<WebcamCorner>(settings.WebcamCorner, true, out var parsedCorner))
+            {
+                for (int i = 0; i < webcamPosBox.Items.Count; i++)
+                {
+                    if (webcamPosBox.Items[i] is WebcamPositionChoice pc && pc.Corner == parsedCorner)
+                    {
+                        webcamPosBox.SelectedIndex = i;
+                        break;
+                    }
+                }
+            }
+
+            // Webcam size
+            for (int i = 0; i < webcamSizeBox.Items.Count; i++)
+            {
+                if (webcamSizeBox.Items[i] is WebcamSizeChoice sz && sz.Width == settings.WebcamSize)
+                {
+                    webcamSizeBox.SelectedIndex = i;
+                    break;
+                }
+            }
+
+            webcamBorderSwitch.Checked = settings.WebcamBorder;
+
+            // Saved floating overlay position (only apply if still inside virtual screen)
+            if (settings.WebcamPosX.HasValue && settings.WebcamPosY.HasValue)
+            {
+                var pt = new Point(settings.WebcamPosX.Value, settings.WebcamPosY.Value);
+                if (SystemInformation.VirtualScreen.Contains(pt))
+                    savedWebcamLocation = pt;
+            }
+
+            // Green screen
+            greenScreenSwitch.Checked = settings.GreenScreenEnabled;
+            keyColor = Color.FromArgb(settings.KeyColorArgb);
+            keyColorButton.FillColor = keyColor;
+            keyColorButton.HoverColor = keyColor;
+            keyColorButton.ForeColor = keyColor.GetBrightness() > 0.55 ? Color.Black : Color.White;
+            similaritySlider.Value = Math.Clamp(settings.Similarity, similaritySlider.Minimum, similaritySlider.Maximum);
+            blendSlider.Value = Math.Clamp(settings.Blend, blendSlider.Minimum, blendSlider.Maximum);
+            similarityValue.Text = $"{similaritySlider.Value}%";
+            blendValue.Text = $"{blendSlider.Value}%";
+
+            // Output folder
+            folderBox.Text = string.IsNullOrWhiteSpace(settings.OutputFolder)
+                ? GetDefaultOutputFolder()
+                : settings.OutputFolder;
+
+            // Mouse highlight
+            highlightSwitch.Checked = settings.HighlightEnabled;
+            opacitySlider.Value = Math.Clamp(settings.HighlightOpacity, opacitySlider.Minimum, opacitySlider.Maximum);
+            sizeSlider.Value = Math.Clamp(settings.HighlightSize, sizeSlider.Minimum, sizeSlider.Maximum);
+            opacityValue.Text = $"{opacitySlider.Value}%";
+            sizeValue.Text = $"{sizeSlider.Value} px";
+            highlightColor = Color.FromArgb(settings.HighlightColorArgb);
+            colorButton.FillColor = highlightColor;
+            colorButton.HoverColor = highlightColor;
+            colorButton.ForeColor = highlightColor.GetBrightness() > 0.55 ? Color.Black : Color.White;
+
+            UpdateMediaControlsState();
+            UpdateHighlightControls();
+            UpdateOverlaySettings();
+        }
+        finally
+        {
+            isLoadingSettings = false;
+        }
+    }
+
+    private void SaveSettings()
+    {
+        if (isLoadingSettings) return;
+        try
+        {
+            if (monitorBox.SelectedItem is MonitorChoice mc)
+                settings.MonitorDeviceName = mc.DeviceId;
+            settings.Fps = fpsBox.SelectedItem?.ToString() ?? "30 FPS";
+
+            settings.AudioEnabled = audioSwitch.Checked;
+            string? audioText = audioBox.SelectedItem?.ToString();
+            if (!string.IsNullOrWhiteSpace(audioText) && !audioText.StartsWith("Tidak ada"))
+                settings.AudioDeviceName = audioText;
+
+            settings.WebcamEnabled = webcamSwitch.Checked;
+            string? camText = webcamBox.SelectedItem?.ToString();
+            if (!string.IsNullOrWhiteSpace(camText) && !camText.StartsWith("Tidak ada"))
+                settings.WebcamDeviceName = camText;
+
+            settings.WebcamShape = ((webcamShapeBox.SelectedItem as WebcamShapeChoice)?.Shape ?? WebcamShape.Frameless).ToString();
+            settings.WebcamCorner = ((webcamPosBox.SelectedItem as WebcamPositionChoice)?.Corner ?? WebcamCorner.BottomRight).ToString();
+            settings.WebcamSize = (webcamSizeBox.SelectedItem as WebcamSizeChoice)?.Width ?? 280;
+            settings.WebcamBorder = webcamBorderSwitch.Checked;
+            settings.WebcamPosX = savedWebcamLocation?.X;
+            settings.WebcamPosY = savedWebcamLocation?.Y;
+
+            settings.GreenScreenEnabled = greenScreenSwitch.Checked;
+            settings.KeyColorArgb = keyColor.ToArgb();
+            settings.Similarity = similaritySlider.Value;
+            settings.Blend = blendSlider.Value;
+
+            settings.HighlightEnabled = highlightSwitch.Checked;
+            settings.HighlightOpacity = opacitySlider.Value;
+            settings.HighlightSize = sizeSlider.Value;
+            settings.HighlightColorArgb = highlightColor.ToArgb();
+
+            settings.OutputFolder = string.IsNullOrWhiteSpace(folderBox.Text) ? GetDefaultOutputFolder() : folderBox.Text;
+
+            string? dir = Path.GetDirectoryName(SettingsFilePath);
+            if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+            string json = JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
+            File.WriteAllText(SettingsFilePath, json);
+        }
+        catch { /* Do not interrupt user interaction if disk write fails */ }
+    }
+
+    private void ResetSettingsToDefault()
+    {
+        settings = new RecorderSettings();
+        savedWebcamLocation = null;
+        if (monitorBox.Items.Count > 0) monitorBox.SelectedIndex = 0;
+        ApplyLoadedSettingsToControls();
+        SaveSettings();
+        MessageBox.Show(this, "Semua pengaturan telah dikembalikan ke standar awal dan disimpan.",
+            "Pengaturan Direset", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     private void OpenOutputFolder()
@@ -1217,6 +1499,11 @@ public sealed class MainForm : Form
                 webcamOverlay.LocationChanged += (_, _) =>
                 {
                     if (webcamOverlay != null) savedWebcamLocation = webcamOverlay.Location;
+                };
+                webcamOverlay.ResizeEnd += (_, _) =>
+                {
+                    if (webcamOverlay != null) savedWebcamLocation = webcamOverlay.Location;
+                    SaveSettings();
                 };
                 webcamOverlay.Show();
             }
@@ -1383,6 +1670,7 @@ public sealed class MainForm : Form
         try
         {
             savedWebcamLocation = webcamOverlay.Location;
+            SaveSettings();
             webcamOverlay.Close();
             webcamOverlay.Dispose();
         }
@@ -1420,7 +1708,13 @@ public sealed class MainForm : Form
     {
         public string Label { get; }
         public Rectangle Bounds { get; }
-        public MonitorChoice(string label, Rectangle bounds) { Label = label; Bounds = bounds; }
+        public string DeviceId { get; }
+        public MonitorChoice(string label, Rectangle bounds, string deviceId)
+        {
+            Label = label;
+            Bounds = bounds;
+            DeviceId = deviceId;
+        }
         public override string ToString() => Label;
     }
 
@@ -1447,6 +1741,31 @@ public sealed class MainForm : Form
         public WebcamSizeChoice(string label, int width) { Label = label; Width = width; }
         public override string ToString() => Label;
     }
+}
+
+internal sealed class RecorderSettings
+{
+    public string MonitorDeviceName { get; set; } = "__VIRTUAL__";
+    public string Fps { get; set; } = "30 FPS";
+    public bool AudioEnabled { get; set; }
+    public string AudioDeviceName { get; set; } = "";
+    public bool WebcamEnabled { get; set; }
+    public string WebcamDeviceName { get; set; } = "";
+    public string WebcamShape { get; set; } = "Frameless";
+    public string WebcamCorner { get; set; } = "BottomRight";
+    public int WebcamSize { get; set; } = 280;
+    public bool WebcamBorder { get; set; }
+    public int? WebcamPosX { get; set; }
+    public int? WebcamPosY { get; set; }
+    public bool GreenScreenEnabled { get; set; }
+    public int KeyColorArgb { get; set; } = Color.FromArgb(0, 177, 64).ToArgb();
+    public int Similarity { get; set; } = 18;
+    public int Blend { get; set; } = 8;
+    public bool HighlightEnabled { get; set; } = true;
+    public int HighlightOpacity { get; set; } = 65;
+    public int HighlightSize { get; set; } = 90;
+    public int HighlightColorArgb { get; set; } = Color.FromArgb(255, 205, 55).ToArgb();
+    public string OutputFolder { get; set; } = "";
 }
 
 internal enum WebcamShape
