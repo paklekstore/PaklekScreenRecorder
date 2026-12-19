@@ -1,12 +1,29 @@
 <Project Sdk="Microsoft.NET.Sdk">
+
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
-    <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
+    <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationIcon>assets\app.ico</ApplicationIcon>
     <AssemblyName>PaklekScreenRecorder</AssemblyName>
     <RootNamespace>PaklekScreenRecorder</RootNamespace>
-    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+    <Product>Paklek Screen Recorder</Product>
+    <Company>Paklek</Company>
+    <Authors>Paklek</Authors>
+    <Copyright>Copyright © Paklek</Copyright>
+    <Description>Perekam layar Windows ringan berbasis FFmpeg dengan pratinjau live, webcam Green Screen, dan sorotan kursor interaktif.</Description>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="assets\app.ico">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
 </Project>
