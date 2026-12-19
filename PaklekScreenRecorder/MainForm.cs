@@ -2446,90 +2446,94 @@ internal static class AppIcons
 
 internal class RoundedCard : Panel
 {
-    private Color fillColor = Color.FromArgb(22, 30, 44);
-    public Color FillColor
-    {
-        get => fillColor;
-        set
-        {
-            fillColor = value;
-            if (value != Color.Transparent && value.A == 255) BackColor = value;
-            Invalidate();
-        }
-    }
+    public Color FillColor { get; set; } = Color.FromArgb(22, 30, 44);
     public Color BorderColor { get; set; } = Color.FromArgb(39, 51, 72);
     public int CornerRadius { get; set; } = 12;
 
     public RoundedCard()
     {
-        SetStyle(
-            ControlStyles.AllPaintingInWmPaint |
-            ControlStyles.UserPaint |
-            ControlStyles.OptimizedDoubleBuffer |
-            ControlStyles.ResizeRedraw,
-            true);
-        UpdateStyles();
         DoubleBuffered = true;
-        BackColor = fillColor;
-    }
 
-    protected Color ResolveOuterBg()
-    {
-        Control? p = Parent;
-        while (p != null)
-        {
-            if (p is RoundedCard rc) return rc.FillColor;
-            if (p.BackColor != Color.Transparent && p.BackColor.A == 255) return p.BackColor;
-            p = p.Parent;
-        }
-        return Color.FromArgb(11, 15, 23);
-    }
+        SetStyle(
+            ControlStyles.UserPaint |
+            ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.SupportsTransparentBackColor,
+            true
+        );
 
-    protected override void OnPaintBackground(PaintEventArgs e)
-    {
-        // Background and rounded corners are drawn together in OnPaint
+        BackColor = Color.Transparent;
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        if (Width <= 2 || Height <= 2 || e.ClipRectangle.IsEmpty) return;
+        base.OnPaint(e);
+
+        if (e?.Graphics == null)
+            return;
+
+        if (ClientSize.Width <= 2 || ClientSize.Height <= 2)
+            return;
 
         try
         {
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
+            RectangleF rect = new RectangleF(
+                0.5f,
+                0.5f,
+                ClientSize.Width - 1.5f,
+                ClientSize.Height - 1.5f
+            );
 
-            using var outerBrush = new SolidBrush(ResolveOuterBg());
-            g.FillRectangle(outerBrush, ClientRectangle);
+            if (rect.Width <= 0 || rect.Height <= 0)
+                return;
 
-            var rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-            using var path = CreateRoundedPath(rect, CornerRadius);
-            using var fill = new SolidBrush(FillColor);
-            using var pen = new Pen(BorderColor, 1f);
-            g.FillPath(fill, path);
-            g.DrawPath(pen, path);
+            using GraphicsPath path = CreateRoundedPath(rect, CornerRadius);
+            using SolidBrush fill = new SolidBrush(FillColor);
+            using Pen pen = new Pen(BorderColor, 1f);
+
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            e.Graphics.FillPath(fill, path);
+            e.Graphics.DrawPath(pen, path);
         }
         catch (ArgumentException)
         {
-            // Ignore transient invalid HDC state from WinForms PaintTransparentBackground
+            // Graphics dapat berada dalam keadaan tidak valid sementara
+            // ketika Windows Forms sedang melakukan repaint/resize.
+            // Abaikan frame tersebut agar aplikasi tidak berhenti.
+        }
+        catch (ExternalException)
+        {
+            // Tangani kegagalan GDI+ sementara saat proses menggambar.
         }
     }
 
     public static GraphicsPath CreateRoundedPath(RectangleF rect, float radius)
     {
-        float w = Math.Max(1f, rect.Width);
-        float h = Math.Max(1f, rect.Height);
-        float d = Math.Max(1f, Math.Min(Math.Max(0f, radius) * 2f, Math.Min(w, h)));
-        var path = new GraphicsPath();
-        path.AddArc(rect.X, rect.Y, d, d, 180, 90);
-        path.AddArc(rect.X + w - d, rect.Y, d, d, 270, 90);
-        path.AddArc(rect.X + w - d, rect.Y + h - d, d, d, 0, 90);
-        path.AddArc(rect.X, rect.Y + h - d, d, d, 90, 90);
+        GraphicsPath path = new GraphicsPath();
+
+        if (rect.Width <= 0 || rect.Height <= 0)
+            return path;
+
+        float diameter = Math.Min(
+            Math.Max(0f, radius) * 2f,
+            Math.Min(rect.Width, rect.Height)
+        );
+
+        if (diameter < 1f)
+        {
+            path.AddRectangle(rect);
+            return path;
+        }
+
+        path.AddArc(rect.X, rect.Y, diameter, diameter, 180, 90);
+        path.AddArc(rect.Right - diameter, rect.Y, diameter, diameter, 270, 90);
+        path.AddArc(rect.Right - diameter, rect.Bottom - diameter, diameter, diameter, 0, 90);
+        path.AddArc(rect.X, rect.Bottom - diameter, diameter, diameter, 90, 90);
         path.CloseFigure();
+
         return path;
     }
 }
-
 internal sealed class SidebarNavButton : Control
 {
     private bool active;
@@ -2602,12 +2606,10 @@ internal sealed class StudioButton : Control
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        if (Width <= 2 || Height <= 2) return;
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         Color parentBg = Parent is RoundedCard rc ? rc.FillColor : (Parent?.BackColor ?? Color.FromArgb(22, 30, 44));
         if (parentBg == Color.Transparent) parentBg = Color.FromArgb(22, 30, 44);
-        using (var bgBrush = new SolidBrush(parentBg))
-            e.Graphics.FillRectangle(bgBrush, ClientRectangle);
+        e.Graphics.Clear(parentBg);
 
         Color baseBg = !Enabled ? Color.FromArgb(24, 32, 46) : hovered ? HoverColor : FillColor;
         Color fg = !Enabled ? Color.FromArgb(92, 106, 128) : ForeColor;
@@ -2647,12 +2649,10 @@ internal sealed class StatusPill : Control
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        if (Width <= 2 || Height <= 2) return;
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         Color parentBg = Parent?.BackColor ?? Color.FromArgb(11, 15, 23);
         if (parentBg == Color.Transparent) parentBg = Color.FromArgb(11, 15, 23);
-        using (var bgBrush = new SolidBrush(parentBg))
-            e.Graphics.FillRectangle(bgBrush, ClientRectangle);
+        e.Graphics.Clear(parentBg);
 
         using var path = RoundedCard.CreateRoundedPath(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 8);
         using var fill = new SolidBrush(Color.FromArgb(22, 30, 44));
@@ -2701,12 +2701,10 @@ internal sealed class ModernSwitch : Control
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        if (Width <= 2 || Height <= 2) return;
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         Color parentBg = Parent is RoundedCard rc ? rc.FillColor : (Parent?.BackColor ?? Color.FromArgb(22, 30, 44));
         if (parentBg == Color.Transparent) parentBg = Color.FromArgb(22, 30, 44);
-        using (var bgBrush = new SolidBrush(parentBg))
-            e.Graphics.FillRectangle(bgBrush, ClientRectangle);
+        e.Graphics.Clear(parentBg);
 
         Color trackColor = !Enabled ? Color.FromArgb(32, 42, 60) : check ? Color.FromArgb(59, 130, 246) : Color.FromArgb(52, 66, 90);
         using var trackPath = RoundedCard.CreateRoundedPath(new RectangleF(0, (Height - 24) / 2f, 44, 24), 12);
@@ -2766,12 +2764,10 @@ internal sealed class ModernSlider : Control
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        if (Width <= 2 || Height <= 2) return;
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         Color parentBg = Parent is RoundedCard rc ? rc.FillColor : (Parent?.BackColor ?? Color.FromArgb(22, 30, 44));
         if (parentBg == Color.Transparent) parentBg = Color.FromArgb(22, 30, 44);
-        using (var bgBrush = new SolidBrush(parentBg))
-            e.Graphics.FillRectangle(bgBrush, ClientRectangle);
+        e.Graphics.Clear(parentBg);
 
         int cy = Height / 2;
         float trackW = Math.Max(10, Width - 20);
@@ -2921,8 +2917,6 @@ internal static class WebcamFrameProcessor
 internal sealed class LiveCompositePreviewPanel : RoundedCard
 {
     private const int CamFrameSize = 240;
-    private static readonly Font StatusFont = new("Segoe UI", 9.2F, FontStyle.Bold);
-    private static readonly Font HudFont = new("Segoe UI", 7.2F, FontStyle.Bold);
     private readonly object frameLock = new();
     private readonly System.Windows.Forms.Timer screenTimer = new() { Interval = 110 };
 
@@ -3212,27 +3206,22 @@ internal sealed class LiveCompositePreviewPanel : RoundedCard
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        if (Width <= 4 || Height <= 4 || e.ClipRectangle.IsEmpty) return;
-
         base.OnPaint(e);
-        GraphicsState? state = null;
-        try
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+
+        using var clipPath = CreateRoundedPath(new RectangleF(1, 1, Width - 2, Height - 2), CornerRadius);
+        var state = e.Graphics.Save();
+        e.Graphics.SetClip(clipPath);
+        e.Graphics.Clear(Color.FromArgb(10, 14, 22));
+
+        if (!isScreenActive)
         {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-
-            using var clipPath = CreateRoundedPath(new RectangleF(1, 1, Width - 2, Height - 2), CornerRadius);
-            state = e.Graphics.Save();
-            e.Graphics.SetClip(clipPath);
-            using (var canvasBg = new SolidBrush(Color.FromArgb(10, 14, 22)))
-                e.Graphics.FillRectangle(canvasBg, ClientRectangle);
-
-            if (!isScreenActive)
-            {
-                TextRenderer.DrawText(e.Graphics, statusMessage, StatusFont,
-                    new Rectangle(16, 16, Width - 32, Height - 32), Color.FromArgb(142, 158, 181),
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
-                return;
-            }
+            TextRenderer.DrawText(e.Graphics, statusMessage, new Font("Segoe UI", 9.2F, FontStyle.Bold),
+                new Rectangle(16, 16, Width - 32, Height - 32), Color.FromArgb(142, 158, 181),
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            e.Graphics.Restore(state);
+            return;
+        }
 
         // Fit selected monitor aspect ratio cleanly inside preview panel
         double aspect = monitorBounds.Height > 0 ? monitorBounds.Width / (double)monitorBounds.Height : 16.0 / 9.0;
@@ -3314,7 +3303,7 @@ internal sealed class LiveCompositePreviewPanel : RoundedCard
                     using var phPath = CreateRoundedPath(lastWebcamRect, 10f);
                     e.Graphics.FillPath(phBrush, phPath);
                 }
-                TextRenderer.DrawText(e.Graphics, "CAM", HudFont,
+                TextRenderer.DrawText(e.Graphics, "CAM", new Font("Segoe UI", 7.2F, FontStyle.Bold),
                     lastWebcamRect, Color.FromArgb(200, 215, 235),
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             }
@@ -3340,28 +3329,19 @@ internal sealed class LiveCompositePreviewPanel : RoundedCard
         string gsTag = webcamEnabled && greenScreen ? " · GS" : "";
         string audioTag = audioEnabled ? " · MIC" : " · MUTE";
         string hud = $"LIVE {monitorBounds.Width}×{monitorBounds.Height} · {fpsLabel}{audioTag}{gsTag}";
-        Size hudSize = TextRenderer.MeasureText(hud, HudFont, new Size(drawW, 24), TextFormatFlags.NoPrefix);
+        var hudFont = new Font("Segoe UI", 7.2F, FontStyle.Bold);
+        Size hudSize = TextRenderer.MeasureText(hud, hudFont, new Size(drawW, 24), TextFormatFlags.NoPrefix);
         var hudRect = new Rectangle(sx + 8, sy + 8, hudSize.Width + 20, 22);
         using (var hudBg = new SolidBrush(Color.FromArgb(190, 11, 15, 23)))
         using (var hudPath = CreateRoundedPath(hudRect, 6f))
             e.Graphics.FillPath(hudBg, hudPath);
         using (var dot = new SolidBrush(Color.FromArgb(16, 185, 129)))
             e.Graphics.FillEllipse(dot, hudRect.X + 7, hudRect.Y + 7, 7, 7);
-        TextRenderer.DrawText(e.Graphics, hud, HudFont,
+        TextRenderer.DrawText(e.Graphics, hud, hudFont,
             new Rectangle(hudRect.X + 16, hudRect.Y, hudRect.Width - 18, hudRect.Height),
             Color.FromArgb(238, 243, 250), TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix);
-        }
-        catch (ArgumentException)
-        {
-            // Ignore transient invalid HDC state during WinForms repaint
-        }
-        finally
-        {
-            if (state != null)
-            {
-                try { e.Graphics.Restore(state); } catch (ArgumentException) { }
-            }
-        }
+
+        e.Graphics.Restore(state);
     }
 
     protected override void Dispose(bool disposing)
@@ -3377,7 +3357,6 @@ internal sealed class LiveCompositePreviewPanel : RoundedCard
 
 internal sealed class CursorPreviewPanel : RoundedCard
 {
-    private static readonly Font HintFont = new("Segoe UI", 8F);
     private Point cursorPos = new(110, 110);
     private DateTime clickAt = DateTime.MinValue;
     private readonly System.Windows.Forms.Timer animTimer = new() { Interval = 16 };
@@ -3401,7 +3380,6 @@ internal sealed class CursorPreviewPanel : RoundedCard
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        if (Width <= 4 || Height <= 4 || e.ClipRectangle.IsEmpty) return;
         base.OnPaint(e);
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
 
@@ -3433,9 +3411,9 @@ internal sealed class CursorPreviewPanel : RoundedCard
         using var arrowBrush = new SolidBrush(Color.White);
         e.Graphics.FillPolygon(arrowBrush, arrow);
 
-        TextRenderer.DrawText(e.Graphics, "Arahkan & klik di sini", HintFont,
+        TextRenderer.DrawText(e.Graphics, "Arahkan & klik di sini", new Font("Segoe UI", 8F),
             new Rectangle(0, Height - 26, Width, 20), Color.FromArgb(142, 158, 181),
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
     }
 
     protected override void Dispose(bool disposing)
