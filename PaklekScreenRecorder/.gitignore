@@ -1,0 +1,18 @@
+# Build & Visual Studio artifacts
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+publish/
+dist-installer/
+
+# Jangan upload binary FFmpeg berukuran besar ke GitHub
+ffmpeg.exe
+ffprobe.exe
+
+# Hasil rekaman lokal
+*.mp4
+*.mkv
